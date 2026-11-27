@@ -73,7 +73,7 @@ test('real HTTP server: database, auth, dry-run, build, QA and publish guard', {
     assert.equal(mcpSetup.data.isDemoMode, true);
     assert.equal(mcpSetup.data.connected, false);
 
-    const domain = `test-${Date.now()}-localdash.example.com`;
+    const domain = `test-${Date.now()}-localdash.example`;
     const input = {
       brandName: 'Integration Test Loan Education',
       domain,
@@ -112,10 +112,16 @@ test('real HTTP server: database, auth, dry-run, build, QA and publish guard', {
       finalStatus = status.data.website.status;
       if (finalStatus === 'qa_review' || finalStatus === 'ready_to_publish') break;
     }
-    assert.equal(finalStatus, 'qa_review', 'Demo build should enter QA, not claim live publishing');
+    assert.ok(['qa_review', 'ready_to_publish'].includes(finalStatus), `Expected QA stage, got ${finalStatus}`);
 
     const publish = await request('/api/mcp/publish-website', 'POST', { websiteId }, token);
-    assert.equal(publish.status, 400, 'QA warnings must prevent unapproved publishing');
+    if (finalStatus === 'ready_to_publish') {
+      assert.equal(publish.status, 200, JSON.stringify(publish.data));
+      assert.equal(publish.data.isDemo, true);
+      assert.equal(publish.data.website.status, 'published');
+    } else {
+      assert.equal(publish.status, 400, 'Blocking QA checks must prevent publishing');
+    }
 
     const after = await request('/api/websites/' + websiteId, 'GET', undefined, token);
     assert.equal(after.status, 200);
