@@ -38,7 +38,7 @@ jobs:
       - run: bun test
       - run: bun run build
       - name: Install Playwright test runner
-        run: npm install --no-save --package-lock=false @playwright/test
+        run: npm install --no-save --package-lock=false --legacy-peer-deps @playwright/test
       - name: Install Chromium for browser smoke tests
         run: npx playwright install --with-deps chromium
       - name: Browser smoke tests (desktop and mobile)
