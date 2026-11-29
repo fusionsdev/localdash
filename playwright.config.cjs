@@ -5,7 +5,7 @@ const passcode = 'localdash-ci-browser-test-2026';
 
 module.exports = defineConfig({
   testDir: './tests',
-  testMatch: 'browser.smoke.spec.cjs',
+  testMatch: 'browser.smoke.cjs',
   timeout: 45000,
   retries: 0,
   fullyParallel: false,
