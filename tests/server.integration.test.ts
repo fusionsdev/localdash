@@ -125,6 +125,60 @@ test('real HTTP server: database, auth, dry-run, build, QA and publish guard', {
 
     const after = await request('/api/websites/' + websiteId, 'GET', undefined, token);
     assert.equal(after.status, 200);
+
+    // Exercise the real Model Context Protocol over stdio, not the Demo adapter.
+    // The fixture only implements read-only tools; real LocalSites.pro is never contacted.
+    const settingsResult = await request('/api/settings', 'GET', undefined, token);
+    assert.equal(settingsResult.status, 200, JSON.stringify(settingsResult.data));
+    const originalSettings = settingsResult.data.settings;
+    const configureMcp = await request('/api/settings', 'PUT', {
+      transportMode: 'stdio',
+      mcpEndpointUrl: '',
+      mcpAuthType: 'none',
+      clearMcpApiKey: true,
+      stdioCommand: 'bun',
+      stdioArgs: 'tests/fixtures/localSitesStdioMock.mjs',
+      contentModel: originalSettings.contentModel,
+      imageModel: originalSettings.imageModel,
+      monthlyBudgetLimitUsd: originalSettings.monthlyBudgetLimitUsd,
+      requireQaPassBeforePublish: true,
+    }, token);
+    assert.equal(configureMcp.status, 200, JSON.stringify(configureMcp.data));
+    assert.equal(configureMcp.data.mcpStatus.isDemoMode, false);
+    assert.equal(configureMcp.data.mcpStatus.connected, true);
+    assert.equal(configureMcp.data.mcpStatus.remoteAccount?.account, 'local-fixture@example.invalid');
+    assert.deepEqual(configureMcp.data.mcpStatus.missingTools, []);
+
+    const remoteSetup = await request('/api/mcp/setup-status', 'GET', undefined, token);
+    assert.equal(remoteSetup.status, 200, JSON.stringify(remoteSetup.data));
+    assert.equal(remoteSetup.data.connected, true);
+    assert.equal(remoteSetup.data.remoteAccount?.remoteWebsitesCount, 2);
+
+    const sync = await request('/api/mcp/list-websites', 'POST', {}, token);
+    assert.equal(sync.status, 200, JSON.stringify(sync.data));
+    assert.equal(sync.data.isDemo, false);
+    assert.equal(sync.data.remoteCount, 2);
+    assert.equal(sync.data.syncedCount, 2);
+    const deployed = sync.data.websites.find((site: any) =>
+      site.externalMcpId === 'dceab042-a4e1-4c84-873b-1af97907b66d');
+    const draft = sync.data.websites.find((site: any) =>
+      site.externalMcpId === 'afc413a6-02f7-4a31-8cd0-0fc748acba62');
+    assert.ok(deployed, 'Remote deployed site must be synced');
+    assert.ok(draft, 'Remote draft site must be synced');
+    assert.equal(deployed.status, 'published');
+    assert.equal(deployed.domain, 'mcp-fixture-deployed.pages.dev');
+    assert.equal(deployed.isDemo, false);
+    assert.equal(draft.status, 'draft');
+    assert.equal(draft.isDemo, false);
+    assert.equal(draft.domain, 'afc413a6-02f7-4a31-8cd0-0fc748acba62.localsites.pro');
+
+    // Repeat read-only sync to verify the same remote sites are not duplicated.
+    const syncAgain = await request('/api/mcp/list-websites', 'POST', {}, token);
+    assert.equal(syncAgain.status, 200, JSON.stringify(syncAgain.data));
+    assert.equal(syncAgain.data.syncedCount, 2);
+    assert.equal(syncAgain.data.websites.filter((site: any) =>
+      site.externalMcpId === 'dceab042-a4e1-4c84-873b-1af97907b66d').length, 1);
+
   } finally {
     child.kill('SIGTERM');
     await new Promise<void>(resolve => {
