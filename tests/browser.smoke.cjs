@@ -20,7 +20,7 @@ test('owner login and navigation work on desktop and mobile', async ({ page }, i
     if (isMobile) {
       await page.getByRole('button', { name: 'Open menu' }).click();
     }
-    await page.getByRole('navigation').getByRole('button', { name, exact: true }).click();
+    await page.getByRole('navigation').getByRole('button', { name: new RegExp(`^${name}`) }).click();
     await expect(page.locator('header h2')).toHaveText(name);
   }
 
