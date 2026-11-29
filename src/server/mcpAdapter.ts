@@ -608,7 +608,7 @@ export class LocalSitesMcpAdapter {
         const remoteStatus = String(item.status || '').toLowerCase();
         let mappedStatus: WebsiteRecord['status'] = 'published';
         let mappedStage: WebsiteRecord['workflowStage'] = 'published';
-        if (remoteStatus.includes('build') || remoteStatus.includes('queue') || remoteStatus.includes('deploy')) {
+        if (remoteStatus.includes('building') || remoteStatus.includes('queue') || remoteStatus.includes('deploying')) {
           mappedStatus = 'building';
           mappedStage = 'monitoring';
         } else if (remoteStatus.includes('fail') || remoteStatus.includes('error')) {
