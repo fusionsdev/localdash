@@ -72,6 +72,7 @@ export interface WebsiteRecord {
   serviceAreas: string[];
   blogTopics: string[];
   blueprintId: string | null;
+  visualPresetId: string | null;
   workflowStage: WorkflowStage;
   status: WebsiteStatus;
   isDemo: boolean;
@@ -129,6 +130,7 @@ export interface BlueprintRecord {
   disclosureTemplate: string;
   promptInstructions: string;
   modelPreset: string;
+  visualPresetId: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -206,6 +208,7 @@ export interface CreateWebsiteInput {
   serviceAreas: string[];
   blogTopics: string[];
   blueprintId?: string | null;
+  templatePresetId?: string;
   disclosureText?: string;
   testBuild?: boolean;
   noindex?: boolean;
