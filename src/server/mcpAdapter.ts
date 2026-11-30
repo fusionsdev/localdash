@@ -1267,14 +1267,14 @@ export class LocalSitesMcpAdapter {
       `INSERT INTO websites (
         id, external_mcp_id, brand_name, domain, niche, location_city, location_state,
         keywords, services, service_areas, blog_topics, blueprint_id, workflow_stage, status,
-        is_demo, dry_run_brief_json, disclosure_text
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,$10::jsonb,$11::jsonb,$12,'configuration','draft',$13,NULL,$14)`,
+        is_demo, dry_run_brief_json, disclosure_text, visual_preset_id
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,$10::jsonb,$11::jsonb,$12,'configuration','draft',$13,NULL,$14,$15)`,
       [
         newId, externalMcpId, params.newBrandName.trim(), cleanDomain, source.niche,
         params.locationCity.trim(), params.locationState.trim().toUpperCase(),
         JSON.stringify(source.keywords), JSON.stringify(source.services),
         JSON.stringify(clonedAreas), JSON.stringify(source.blogTopics),
-        source.blueprintId, isDemo, source.disclosureText,
+        source.blueprintId, isDemo, source.disclosureText, source.visualPresetId,
       ]
     );
     const jobId = crypto.randomUUID();
