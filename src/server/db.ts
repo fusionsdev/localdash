@@ -148,6 +148,9 @@ async function initializeSchemaAndSeed(): Promise<void> {
       ALTER TABLE cost_entries ALTER COLUMN actual_cost_usd DROP NOT NULL;
       -- Historical entries are left intact; new live jobs use NULL until verified.
 
+      ALTER TABLE blueprints ADD COLUMN IF NOT EXISTS visual_preset_id TEXT NOT NULL DEFAULT 'auto';
+      ALTER TABLE websites ADD COLUMN IF NOT EXISTS visual_preset_id TEXT;
+
       ALTER TABLE websites ADD COLUMN IF NOT EXISTS engine TEXT DEFAULT 'local';
       ALTER TABLE websites ADD COLUMN IF NOT EXISTS site_type TEXT DEFAULT 'city';
       ALTER TABLE websites ADD COLUMN IF NOT EXISTS indexed_pages INTEGER;
