@@ -86,6 +86,28 @@ server.setRequestHandler(CallToolRequestSchema, async request => {
       }],
     };
   }
+  if (name === 'create_website' && request.params.arguments?.dry_run === true) {
+    const args = request.params.arguments;
+    if (!args.theme?.skin || !args.design?.hero || !args.design?.services) {
+      return { isError: true, content: [{ type: 'text', text: 'Visual theme/design missing from dry-run request' }] };
+    }
+    return {
+      content: [{
+        type: 'text',
+        text: JSON.stringify({
+          dry_run: true,
+          brief: {
+            website: String(args.company_name || 'Fixture'),
+            pages: { home: 1, services: '2 (Loan Education, Repayment Planning)', areas: 2, blogs: 1, other: 'about, contact, privacy, terms, accessibility' },
+            theme: args.theme,
+            design: args.design,
+            cost: 'No charges in fixture.',
+          },
+          missing_business_facts: [],
+        }),
+      }],
+    };
+  }
   return {
     isError: true,
     content: [{ type: 'text', text: 'Fixture blocks all mutating MCP calls: ' + name }],
