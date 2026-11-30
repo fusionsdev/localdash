@@ -12,6 +12,7 @@ import {
   verifyOwnerPasscode,
 } from './auth.ts';
 import { ensureDbReady, pool } from './db.ts';
+import { isValidTemplateSelection, VISUAL_PRESETS } from '../shared/templateCatalog.ts';
 import {
   fetchWebsiteById,
   getInternalSettings,
@@ -80,6 +81,7 @@ const createWebsiteSchema = z.object({
     testBuild: z.boolean().optional(),
     noindex: z.boolean().optional(),
     cloudflareAccount: z.string().optional(),
+    templatePresetId: z.string().refine(isValidTemplateSelection, 'Unknown visual preset').optional(),
   }),
 });
 
@@ -107,6 +109,7 @@ function mapBlueprintRow(row: Record<string, unknown>): BlueprintRecord {
     disclosureTemplate: String(row.disclosure_template || ''),
     promptInstructions: String(row.prompt_instructions || ''),
     modelPreset: String(row.model_preset || 'claude-3-7-sonnet'),
+    visualPresetId: String(row.visual_preset_id || 'auto'),
     createdAt: new Date(String(row.created_at)).toISOString(),
     updatedAt: new Date(String(row.updated_at)).toISOString(),
   };
@@ -663,6 +666,11 @@ apiRouter.patch('/qa/check/:checkId', async (req, res, next) => {
   }
 });
 
+// Public within authenticated workspace: static template catalog for previews.
+apiRouter.get('/visual-presets', (_req, res) => {
+  res.json({ presets: VISUAL_PRESETS });
+});
+
 // Blueprints Routes
 apiRouter.get('/blueprints', async (_req, res, next) => {
   try {
@@ -688,6 +696,7 @@ apiRouter.post('/blueprints', async (req, res, next) => {
         disclosureTemplate: z.string().min(10),
         promptInstructions: z.string().default(''),
         modelPreset: z.string().default('claude-3-7-sonnet'),
+        visualPresetId: z.string().refine(isValidTemplateSelection, 'Unknown visual preset').default('auto'),
       })
       .safeParse(req.body);
     if (!parsed.success) {
@@ -699,8 +708,8 @@ apiRouter.post('/blueprints', async (req, res, next) => {
     const result = await pool.query(
       `INSERT INTO blueprints (
         id, name, niche, description, default_keywords, default_services,
-        default_blog_topics, disclosure_template, prompt_instructions, model_preset
-      ) VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7::jsonb,$8,$9,$10)
+        default_blog_topics, disclosure_template, prompt_instructions, model_preset, visual_preset_id
+      ) VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7::jsonb,$8,$9,$10,$11)
       RETURNING *`,
       [
         id,
@@ -713,6 +722,7 @@ apiRouter.post('/blueprints', async (req, res, next) => {
         d.disclosureTemplate,
         d.promptInstructions,
         d.modelPreset,
+        d.visualPresetId,
       ]
     );
     res.status(201).json({ blueprint: mapBlueprintRow(result.rows[0]) });
@@ -735,6 +745,7 @@ apiRouter.put('/blueprints/:id', async (req, res, next) => {
         disclosureTemplate: z.string().min(10),
         promptInstructions: z.string().default(''),
         modelPreset: z.string().default('claude-3-7-sonnet'),
+        visualPresetId: z.string().refine(isValidTemplateSelection, 'Unknown visual preset').default('auto'),
       })
       .safeParse(req.body);
     if (!parsed.success) {
@@ -747,8 +758,8 @@ apiRouter.put('/blueprints/:id', async (req, res, next) => {
        SET name = $1, niche = $2, description = $3,
            default_keywords = $4::jsonb, default_services = $5::jsonb,
            default_blog_topics = $6::jsonb, disclosure_template = $7,
-           prompt_instructions = $8, model_preset = $9, updated_at = NOW()
-       WHERE id = $10
+           prompt_instructions = $8, model_preset = $9, visual_preset_id = $10, updated_at = NOW()
+       WHERE id = $11
        RETURNING *`,
       [
         d.name,
@@ -760,6 +771,7 @@ apiRouter.put('/blueprints/:id', async (req, res, next) => {
         d.disclosureTemplate,
         d.promptInstructions,
         d.modelPreset,
+        d.visualPresetId,
         req.params.id,
       ]
     );
