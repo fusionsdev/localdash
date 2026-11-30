@@ -88,12 +88,14 @@ test('real HTTP server: database, auth, dry-run, build, QA and publish guard', {
       disclosureText: 'This educational site is not a lender and does not make approval decisions.',
       testBuild: true,
       noindex: true,
+      templatePresetId: 'fintech-2',
     };
 
     const dryRun = await request('/api/mcp/create-website', 'POST', { dryRun: true, input }, token);
     assert.equal(dryRun.status, 200, JSON.stringify(dryRun.data));
     assert.equal(dryRun.data.isDemo, true);
     assert.equal(dryRun.data.website.status, 'awaiting_approval');
+    assert.equal(dryRun.data.website.visualPresetId, 'fintech-2');
     assert.equal(dryRun.data.dryRunBrief.isDemo, true);
     const websiteId = dryRun.data.website.id as string;
     assert.ok(websiteId);
@@ -102,6 +104,7 @@ test('real HTTP server: database, auth, dry-run, build, QA and publish guard', {
     assert.equal(build.status, 200, JSON.stringify(build.data));
     assert.equal(build.data.isDemo, true);
     assert.equal(build.data.website.status, 'building');
+    assert.equal(build.data.website.visualPresetId, 'fintech-2');
     assert.ok(build.data.job);
 
     let finalStatus = '';
@@ -178,6 +181,21 @@ test('real HTTP server: database, auth, dry-run, build, QA and publish guard', {
     assert.equal(syncAgain.data.syncedCount, 2);
     assert.equal(syncAgain.data.websites.filter((site: any) =>
       site.externalMcpId === 'dceab042-a4e1-4c84-873b-1af97907b66d').length, 1);
+
+    // Run a genuine MCP protocol dry-run (fixture only, no provider write).
+    const remoteDryRun = await request('/api/mcp/create-website', 'POST', {
+      dryRun: true,
+      input: {
+        ...input,
+        domain: 'localdash-visual-protocol-test.example',
+        templatePresetId: 'editorial-3',
+      },
+    }, token);
+    assert.equal(remoteDryRun.status, 200, JSON.stringify(remoteDryRun.data));
+    assert.equal(remoteDryRun.data.isDemo, false);
+    assert.equal(remoteDryRun.data.website.visualPresetId, 'editorial-3');
+    assert.ok(remoteDryRun.data.dryRunBrief.rawMcpSummary.includes('"design"'));
+    assert.ok(remoteDryRun.data.dryRunBrief.rawMcpSummary.includes('"theme"'));
 
   } finally {
     child.kill('SIGTERM');
