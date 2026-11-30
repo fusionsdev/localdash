@@ -1,7 +1,6 @@
 import {
   TEMPLATE_FAMILIES,
   VISUAL_PRESETS,
-  getVisualPreset,
   resolveVisualPreset,
 } from '../shared/templateCatalog.ts';
 
