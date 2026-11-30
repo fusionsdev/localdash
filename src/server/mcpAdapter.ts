@@ -5,6 +5,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { ensureDbReady, pool } from './db.ts';
 import { readRemoteBrief, readRemoteBuild } from './mcpState.ts';
+import { resolveVisualPreset } from '../shared/templateCatalog.ts';
 import type {
   BuildJobRecord,
   CreateWebsiteInput,
@@ -101,6 +102,7 @@ export function mapWebsiteRow(row: Record<string, unknown>): WebsiteRecord {
     serviceAreas: Array.isArray(row.service_areas) ? (row.service_areas as string[]) : [],
     blogTopics: Array.isArray(row.blog_topics) ? (row.blog_topics as string[]) : [],
     blueprintId: row.blueprint_id ? String(row.blueprint_id) : null,
+    visualPresetId: row.visual_preset_id ? String(row.visual_preset_id) : null,
     workflowStage: String(row.workflow_stage) as WebsiteRecord['workflowStage'],
     status: String(row.status) as WebsiteRecord['status'],
     isDemo: Boolean(row.is_demo),
@@ -754,6 +756,11 @@ export class LocalSitesMcpAdapter {
       .replace(/^https?:\/\//, '')
       .replace(/\/.*$/, '');
 
+    // Use the same stable preset across dry-run and paid build.
+    const visualPreset = resolveVisualPreset(
+      params.input.templatePresetId, normalizedDomain || params.input.brandName
+    );
+
     const totalPages =
       4 +
       params.input.services.length * 2 +
@@ -799,6 +806,8 @@ export class LocalSitesMcpAdapter {
         generate_images: true,
         dry_run: params.dryRun,
         start_build: !params.dryRun,
+        theme: visualPreset.theme,
+        design: visualPreset.design,
       };
 
       if (params.input.keywords[0]) {
@@ -876,6 +885,7 @@ export class LocalSitesMcpAdapter {
           'Live LocalSites.pro MCP dry-run brief verified',
           'US non-lender educational publisher & referral disclosure included',
           'Canonical tags must be checked on the deployed preview before indexing',
+          'Visual preset: ' + visualPreset.name + ' (v' + visualPreset.version + ')',
         ],
         warnings: remoteWarnings,
         rawMcpSummary:
@@ -934,6 +944,7 @@ export class LocalSitesMcpAdapter {
       siteArchitecture: buildArchitecturePreview(params.input),
       complianceNotes: [
         'DEMO MODE simulation — no external LocalSites.pro credits consumed',
+        'Visual preset: ' + visualPreset.name + ' (v' + visualPreset.version + ')',
         'Above-the-fold US loan referral & non-lender disclaimer configured',
         'Representative APR range tables structured without guaranteed-approval claims',
       ],
@@ -1872,8 +1883,8 @@ async function upsertWebsiteRecord(params: {
     `INSERT INTO websites (
       id, external_mcp_id, brand_name, domain, niche, location_city, location_state,
       keywords, services, service_areas, blog_topics, blueprint_id, workflow_stage, status,
-      is_demo, dry_run_brief_json, disclosure_text
-    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,$10::jsonb,$11::jsonb,$12,$13,$14,$15,$16::jsonb,$17)
+      is_demo, dry_run_brief_json, disclosure_text, visual_preset_id
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,$10::jsonb,$11::jsonb,$12,$13,$14,$15,$16::jsonb,$17,$18)
     ON CONFLICT (id)
     DO UPDATE SET
       external_mcp_id = COALESCE(EXCLUDED.external_mcp_id, websites.external_mcp_id),
@@ -1892,6 +1903,7 @@ async function upsertWebsiteRecord(params: {
       is_demo = EXCLUDED.is_demo,
       dry_run_brief_json = EXCLUDED.dry_run_brief_json,
       disclosure_text = EXCLUDED.disclosure_text,
+      visual_preset_id = EXCLUDED.visual_preset_id,
       updated_at = NOW()`,
     [
       params.id,
@@ -1911,6 +1923,7 @@ async function upsertWebsiteRecord(params: {
       params.isDemo,
       JSON.stringify(params.brief),
       defaultDisclosure,
+      resolveVisualPreset(params.input.templatePresetId, params.input.domain || params.input.brandName).id,
     ]
   );
 }
