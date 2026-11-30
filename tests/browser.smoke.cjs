@@ -31,6 +31,17 @@ test('owner login and navigation work on desktop and mobile', async ({ page }, i
   await page.getByRole('button', { name: 'New Website' }).click();
   await expect(page.locator('header h2')).toHaveText('Create Website');
 
+  const templates = page.getByRole('region', { name: 'Visual Template' });
+  await expect(templates).toBeVisible();
+  await expect(templates.getByText('24 curated presets')).toBeVisible();
+  await templates.getByRole('button', { name: /Modern Fintech/ }).click();
+  await expect(templates.getByText('Modern Fintech / Signature')).toBeVisible();
+  await templates.getByRole('button', { name: '3', exact: true }).click();
+  await expect(templates.getByText('Modern Fintech / Centered')).toBeVisible();
+  await templates.getByRole('button', { name: /Auto Diversity/ }).click();
+  await expect(templates.getByRole('button', { name: /Auto Diversity/ })).toHaveAttribute('aria-pressed', 'true');
+  await expect(templates.getByText('Mobile schematic')).toBeVisible();
+
   const width = await page.evaluate(() => ({
     doc: document.documentElement.scrollWidth,
     window: window.innerWidth,
