@@ -12,6 +12,7 @@ const __dirname = path.dirname(__filename);
 async function startServer(): Promise<void> {
   const app = express();
   const port = Number(process.env.PORT || 3000);
+  const host = process.env.HOST?.trim() || '0.0.0.0';
   const isProd = process.env.NODE_ENV === 'production';
 
   app.set('trust proxy', 1);
@@ -45,12 +46,13 @@ async function startServer(): Promise<void> {
     await ensureDbReady();
     console.log('[Website Factory] PostgreSQL schema & Demo Mode seed verified.');
   } catch (err) {
-    console.error('[Website Factory] Database initialization warning:', err);
+    console.error('[Website Factory] Database initialization failed:', err);
+    throw err;
   }
 
-  app.listen(port, '0.0.0.0', () => {
+  app.listen(port, host, () => {
     console.log(
-      `[Website Factory] Server running at http://0.0.0.0:${port} (${isProd ? 'production' : 'development'})`
+      `[Website Factory] Server running at http://${host}:${port} (${isProd ? 'production' : 'development'})`
     );
   });
 }
