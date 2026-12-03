@@ -1,0 +1,54 @@
+name: Validate Website Factory
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - fix/mcp-build-accuracy-20261121
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: localdash_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d localdash_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/localdash_test
+      LOCALSITES_MCP_TRANSPORT: demo
+      OWNER_PASSCODE: ""
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - run: bun install --frozen-lockfile
+      - run: bun run lint
+      - run: bun test
+      - run: bun run build
+      - name: Install Playwright test runner
+        run: npm install --no-save --package-lock=false --legacy-peer-deps @playwright/test
+      - name: Install Chromium for browser smoke tests
+        run: npx playwright install --with-deps chromium
+      - name: Browser smoke tests (desktop and mobile)
+        run: npx playwright test --config=playwright.config.cjs
+      - name: Upload browser screenshots and traces
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: localdash-browser-evidence
+          path: |
+            test-results/
+            playwright-report/
+          if-no-files-found: ignore

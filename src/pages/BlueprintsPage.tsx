@@ -3,6 +3,7 @@ import { ArrowRight, Edit3, Plus, Trash2, X } from 'lucide-react';
 import { apiRequest, formatRelativeDate } from '../lib/api.ts';
 import type { BlueprintRecord } from '../shared/types.ts';
 import { useToast } from '../components/Toast.tsx';
+import { VisualTemplatePicker } from '../components/VisualTemplatePicker.tsx';
 
 interface BlueprintsPageProps {
   onUseBlueprint: (bp: BlueprintRecord) => void;
@@ -25,6 +26,7 @@ export function BlueprintsPage({ onUseBlueprint }: BlueprintsPageProps) {
     disclosureTemplate: '',
     promptInstructions: '',
     modelPreset: 'claude-3-7-sonnet',
+    visualPresetId: 'auto',
   });
 
   const load = async () => {
@@ -60,6 +62,7 @@ export function BlueprintsPage({ onUseBlueprint }: BlueprintsPageProps) {
         'Educational Resource Notice: This site provides US loan education and connects consumers with licensed lending partners. Not a direct lender.',
       promptInstructions: '',
       modelPreset: 'claude-3-7-sonnet',
+    visualPresetId: 'auto',
     });
     setModalOpen(true);
   };
@@ -76,6 +79,7 @@ export function BlueprintsPage({ onUseBlueprint }: BlueprintsPageProps) {
       disclosureTemplate: bp.disclosureTemplate,
       promptInstructions: bp.promptInstructions,
       modelPreset: bp.modelPreset,
+      visualPresetId: bp.visualPresetId || 'auto',
     });
     setModalOpen(true);
   };
@@ -92,6 +96,7 @@ export function BlueprintsPage({ onUseBlueprint }: BlueprintsPageProps) {
       disclosureTemplate: form.disclosureTemplate.trim(),
       promptInstructions: form.promptInstructions.trim(),
       modelPreset: form.modelPreset,
+      visualPresetId: form.visualPresetId,
     };
 
     try {
@@ -190,6 +195,7 @@ export function BlueprintsPage({ onUseBlueprint }: BlueprintsPageProps) {
                   <div>
                     <div className="text-xs text-zinc-500 dark:text-zinc-400">
                       {bp.niche} · <span className="font-mono">{bp.modelPreset}</span>
+                      <span className="ml-2 text-blue-600 dark:text-blue-400">Visual: {bp.visualPresetId || 'auto'}</span>
                     </div>
                     <h3 className="font-display text-base font-semibold text-zinc-950 dark:text-zinc-50 mt-0.5">
                       {bp.name}
@@ -366,6 +372,13 @@ export function BlueprintsPage({ onUseBlueprint }: BlueprintsPageProps) {
                   />
                 </div>
               </div>
+
+              <VisualTemplatePicker
+                compact
+                selection={form.visualPresetId}
+                seed={form.name || form.niche}
+                onChange={(visualPresetId) => setForm(prev => ({ ...prev, visualPresetId }))}
+              />
 
               <div className="flex justify-end gap-2 pt-2">
                 <button

@@ -26,6 +26,7 @@ import type {
   WebsiteRecord,
 } from '../shared/types.ts';
 import { StatusIndicator } from '../components/StatusBadge.tsx';
+import { VisualTemplatePicker } from '../components/VisualTemplatePicker.tsx';
 import { useToast } from '../components/Toast.tsx';
 
 const PIPELINE_STEPS = [
@@ -102,6 +103,7 @@ export function CreateWebsitePage({
       initialBlueprint?.defaultBlogTopics.join('\n') ||
       '2026 Loan Limits and Credit Score Rules\nComparing Fixed vs Variable APR Options',
     blueprintId: resumeWebsite?.blueprintId || initialBlueprint?.id || '',
+    templatePresetId: resumeWebsite?.visualPresetId || initialBlueprint?.visualPresetId || 'auto',
     disclosureText:
       resumeWebsite?.disclosureText ||
       initialBlueprint?.disclosureTemplate ||
@@ -159,6 +161,7 @@ export function CreateWebsitePage({
       areasText: resumeWebsite.serviceAreas.join('\n'),
       blogsText: resumeWebsite.blogTopics.join('\n'),
       blueprintId: resumeWebsite.blueprintId || '',
+      templatePresetId: resumeWebsite.visualPresetId || 'auto',
       disclosureText: resumeWebsite.disclosureText || '',
     });
 
@@ -186,6 +189,7 @@ export function CreateWebsitePage({
     setForm((p) => ({
       ...p,
       blueprintId: bp.id,
+      templatePresetId: bp.visualPresetId || 'auto',
       niche: bp.niche,
       keywordsText: bp.defaultKeywords.join('\n'),
       servicesText: bp.defaultServices.join('\n'),
@@ -212,6 +216,7 @@ export function CreateWebsitePage({
     serviceAreas: splitLines(form.areasText),
     blogTopics: splitLines(form.blogsText),
     blueprintId: form.blueprintId || null,
+    templatePresetId: form.templatePresetId,
     disclosureText: form.disclosureText.trim(),
   });
 
@@ -413,7 +418,7 @@ export function CreateWebsitePage({
         }
       );
       setActiveWebsite(res.website);
-      pushToast('Website published', 'success', res.publishedUrl);
+      pushToast(res.website.status === 'published' ? 'Website published' : 'Deployment requested — check status for completion', res.website.status === 'published' ? 'success' : 'info', res.publishedUrl || undefined);
     } catch (err) {
       pushToast(
         'Publish blocked',
@@ -497,6 +502,15 @@ export function CreateWebsitePage({
               </select>
             </div>
           </div>
+
+          <VisualTemplatePicker
+            selection={form.templatePresetId}
+            seed={form.domain || form.brandName}
+            onChange={(templatePresetId) => {
+              setForm(prev => ({ ...prev, templatePresetId }));
+              setApprovalChecked(false);
+            }}
+          />
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
@@ -875,6 +889,11 @@ export function CreateWebsitePage({
                 ~{brief.estimatedDurationMinutes}m
               </div>
             </div>
+          </div>
+
+          <div className="text-xs rounded-md border border-zinc-200 dark:border-zinc-800 p-3">
+            <strong>Selected visual template:</strong> {activeWebsite?.visualPresetId || form.templatePresetId}
+            <span className="block mt-1 text-zinc-500">Dry-run validates settings, not the final rendered layout.</span>
           </div>
 
           <div>
