@@ -5,14 +5,17 @@ import {
   allocateBatchPresets, MAX_BATCH_CSV_LENGTH, MAX_BATCH_WORKERS, parseBatchCsv,
 } from '../shared/batchPlan.ts';
 import type {
-  BatchAction, BatchCampaign, BatchCampaignSummary, BatchSite, BatchStatus,
+  BatchAction, BatchCampaign, BatchCampaignSummary, BatchProviderMode, BatchSite, BatchStatus,
 } from '../shared/batchPlan.ts';
 import type { CreateWebsiteInput, DryRunBrief } from '../shared/types.ts';
-import { ensureDbReady, pool } from './db.ts';
+import { ensureDbReady, inTransaction, pool } from './db.ts';
+import { configuredBatchProviderMode, getBatchProvider } from './batchProvider.ts';
+import { runProviderBatchTick } from './batchProviderQueue.ts';
 import { createDemoBrief, mapWebsiteRow, mcpAdapter, validateWebsiteConfig } from './mcpAdapter.ts';
 
 export const batchPlanSchema = z.object({
   id: z.string().uuid(),
+  mode: z.enum(['demo', 'mock', 'live']).default('demo'),
   name: z.string().trim().min(1).max(120),
   csv: z.string().min(1).max(MAX_BATCH_CSV_LENGTH),
   blueprintId: z.string().uuid(),
@@ -34,6 +37,8 @@ export class BatchError extends Error {
 interface CampaignRow {
   id: string;
   name: string;
+  execution_mode: BatchCampaignSummary['mode'];
+  provider_fingerprint: string | null;
   status: BatchStatus;
   strategy: BatchCampaignSummary['strategy'];
   diversity: BatchCampaignSummary['diversity'];
@@ -54,29 +59,21 @@ interface JobRow {
   reserved_cents: number;
   error: string | null;
   qa_json: BatchSite['qa'];
+  remote_site_id: string | null;
+  preview_url: string | null;
+  provider_cost_usd: string | null;
+  release_status: NonNullable<BatchSite['release']>['status'];
+  release_approved_at: string | null;
+  released_url: string | null;
+  release_error: string | null;
 }
 
 function summary(row: CampaignRow): BatchCampaignSummary {
   return {
-    id: row.id, name: row.name, status: row.status, strategy: row.strategy,
+    id: row.id, name: row.name, mode: row.execution_mode, status: row.status, strategy: row.strategy,
     diversity: row.diversity, concurrency: row.concurrency,
     budgetCents: row.budget_cents, createdAt: row.created_at.toISOString(),
   };
-}
-
-async function transaction<T>(run: (db: PoolClient) => Promise<T>): Promise<T> {
-  const db = await pool.connect();
-  try {
-    await db.query('BEGIN');
-    const result = await run(db);
-    await db.query('COMMIT');
-    return result;
-  } catch (error) {
-    await db.query('ROLLBACK');
-    throw error;
-  } finally {
-    db.release();
-  }
 }
 
 export async function listBatchCampaigns() {
@@ -99,6 +96,12 @@ export async function getBatchCampaign(id: string): Promise<BatchCampaign> {
       id: row.id, input: row.input_json, sourceDomain: row.source_domain, brief: row.brief_json,
       warnings: row.warning_json, status: row.status, progress: row.progress,
       attempts: row.attempts, reservedCents: row.reserved_cents, error: row.error, qa: row.qa_json,
+      remoteId: row.remote_site_id, previewUrl: row.preview_url,
+      providerCostUsd: row.provider_cost_usd === null ? null : Number(row.provider_cost_usd),
+      release: campaign.execution_mode === 'demo' ? null : {
+        status: row.release_status, approvedAt: row.release_approved_at,
+        publishedUrl: row.released_url, error: row.release_error,
+      },
     })),
   };
 }
@@ -107,6 +110,7 @@ export async function planBatchCampaign(data: z.infer<typeof batchPlanSchema>) {
   const previous = await pool.query('SELECT id FROM batch_campaigns WHERE id = $1', [data.id]);
   if (previous.rowCount) return getBatchCampaign(data.id);
 
+  const provider = data.mode === 'demo' ? null : await requireBatchProvider(data.mode);
   const rows = (() => {
     try {
       const sites = parseBatchCsv(data.csv);
@@ -146,7 +150,7 @@ export async function planBatchCampaign(data: z.infer<typeof batchPlanSchema>) {
       blueprintId: source ? source.blueprintId : data.blueprintId,
       serviceAreas: [`${site.city}, ${site.state}`],
       templatePresetId: preset.id,
-      testBuild: true,
+      testBuild: data.mode === 'demo',
       noindex: true,
     };
     const validation = await validateWebsiteConfig(input);
@@ -154,18 +158,23 @@ export async function planBatchCampaign(data: z.infer<typeof batchPlanSchema>) {
       errors.push(`${site.domain}: ${validation.issues.filter(issue => issue.severity === 'error').map(issue => issue.message).join(' ')}`);
       continue;
     }
-    const brief = createDemoBrief(input);
+    let brief: DryRunBrief;
+    try {
+      brief = provider ? await provider.dryRun(input) : createDemoBrief(input);
+    } catch (error) {
+      throw new BatchError(`${site.domain}: provider dry-run failed. ${error instanceof Error ? error.message : ''}`, 502);
+    }
     planned.push({ input, sourceDomain, brief, warnings: [
       ...new Set([...validation.issues.map(issue => issue.message), ...brief.warnings]),
     ] });
   }
   if (errors.length) throw new BatchError(errors.join('\n'));
 
-  await transaction(async db => {
+  await inTransaction(async db => {
     const created = await db.query(
-      `INSERT INTO batch_campaigns (id, name, concurrency, budget_cents, strategy, diversity)
-       VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (id) DO NOTHING`,
-      [data.id, data.name, data.concurrency, data.budgetCents, data.strategy, data.diversity]);
+      `INSERT INTO batch_campaigns (id, name, concurrency, budget_cents, strategy, diversity, execution_mode, provider_fingerprint)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (id) DO NOTHING`,
+      [data.id, data.name, data.concurrency, data.budgetCents, data.strategy, data.diversity, data.mode, provider?.fingerprint ?? null]);
     if (!created.rowCount) return;
     for (const [position, site] of planned.entries()) {
       await db.query(
@@ -179,8 +188,55 @@ export async function planBatchCampaign(data: z.infer<typeof batchPlanSchema>) {
   return getBatchCampaign(data.id);
 }
 
+async function requireBatchProvider(mode: BatchProviderMode) {
+  if (configuredBatchProviderMode() !== mode) throw new BatchError('This batch provider mode is disabled.', 409);
+  try {
+    const provider = await getBatchProvider(mode);
+    await provider.checkDraftSupport();
+    return provider;
+  } catch (error) {
+    throw new BatchError(error instanceof Error ? error.message : 'The batch provider is unavailable.', 409);
+  }
+}
+
+export async function approveBatchRelease(id: string, approvalId: string, siteIds: string[]) {
+  const selection = [...new Set(siteIds)].sort();
+  await inTransaction(async db => {
+    const { rows: [campaign] } = await db.query<CampaignRow>('SELECT * FROM batch_campaigns WHERE id = $1 FOR UPDATE', [id]);
+    if (!campaign) throw new BatchError('Campaign not found.', 404);
+    const previous = await db.query<{ campaign_id: string; site_ids: string[] }>(
+      'SELECT campaign_id, site_ids FROM batch_release_approvals WHERE id = $1', [approvalId]);
+    if (previous.rowCount) {
+      if (previous.rows[0].campaign_id !== id || previous.rows[0].site_ids.join() !== selection.join()) {
+        throw new BatchError('That approval was already used for a different selection.', 409);
+      }
+      return;
+    }
+    if (campaign.execution_mode === 'demo' || campaign.status !== 'completed' ||
+      configuredBatchProviderMode() !== campaign.execution_mode) {
+      throw new BatchError('Finish the provider draft campaign before approving publication.', 409);
+    }
+    const provider = await getBatchProvider(campaign.execution_mode, db).catch(() => null);
+    if (provider?.fingerprint !== campaign.provider_fingerprint) {
+      throw new BatchError('The provider configuration changed since the draft was planned.', 409);
+    }
+    const eligible = await db.query(`
+      UPDATE batch_campaign_jobs SET release_status = 'queued', release_approval_id = $3,
+        release_approved_at = NOW(), release_error = NULL, next_poll_at = NOW(), provider_deadline = NULL
+      WHERE campaign_id = $1 AND id = ANY($2::uuid[]) AND status = 'completed'
+        AND remote_site_id IS NOT NULL AND release_status IN ('unapproved', 'blocked')`,
+      [id, selection, approvalId]);
+    if (eligible.rowCount !== selection.length) {
+      throw new BatchError('Choose drafts that are ready for approval and have not already been released.', 409);
+    }
+    await db.query('INSERT INTO batch_release_approvals (id, campaign_id, site_ids) VALUES ($1,$2,$3)',
+      [approvalId, id, selection]);
+  });
+  return getBatchCampaign(id);
+}
+
 export async function changeBatchCampaign(id: string, action: BatchAction) {
-  await transaction(async db => {
+  await inTransaction(async db => {
     const { rows } = await db.query<CampaignRow>('SELECT * FROM batch_campaigns WHERE id = $1 FOR UPDATE', [id]);
     const campaign = rows[0];
     if (!campaign) throw new BatchError('Campaign not found.', 404);
@@ -191,6 +247,12 @@ export async function changeBatchCampaign(id: string, action: BatchAction) {
       case 'approve': {
         if (status === 'running') return;
         if (status !== 'planned') throw new BatchError('This campaign is no longer awaiting approval.', 409);
+        if (campaign.execution_mode !== 'demo') {
+          const provider = await getBatchProvider(campaign.execution_mode, db).catch(() => null);
+          if (provider?.fingerprint !== campaign.provider_fingerprint) {
+            throw new BatchError('The provider configuration changed since the draft was planned.', 409);
+          }
+        }
         const total = await db.query<{ cents: number }>(
           'SELECT SUM(estimate_cents)::int AS cents FROM batch_campaign_jobs WHERE campaign_id = $1', [id]);
         if (total.rows[0].cents > campaign.budget_cents) {
@@ -219,6 +281,9 @@ export async function changeBatchCampaign(id: string, action: BatchAction) {
         next = 'running';
         break;
       case 'retry': {
+        if (campaign.execution_mode !== 'demo') {
+          throw new BatchError('Check uncertain draft requests in the provider before planning replacements.', 409);
+        }
         if (status !== 'completed' && status !== 'running' && status !== 'paused') {
           throw new BatchError('Only approved campaigns can retry failed sites.', 409);
         }
@@ -239,16 +304,18 @@ export async function changeBatchCampaign(id: string, action: BatchAction) {
       case 'stop': {
         if (status === 'stopped') return;
         if (status === 'completed') throw new BatchError('This campaign has already finished.', 409);
-        const running = await db.query<JobRow>(
-          "SELECT * FROM batch_campaign_jobs WHERE campaign_id = $1 AND status = 'running'", [id]);
-        for (const job of running.rows) await mcpAdapter.stop_website_build(job.id, false, db);
+        if (campaign.execution_mode === 'demo') {
+          const running = await db.query<JobRow>(
+            "SELECT * FROM batch_campaign_jobs WHERE campaign_id = $1 AND status = 'running'", [id]);
+          for (const job of running.rows) await mcpAdapter.stop_website_build(job.id, false, db);
+        }
         if (status !== 'planned') {
           await db.query(`UPDATE websites w SET status = 'draft', workflow_stage = 'configuration', updated_at = NOW()
             FROM batch_campaign_jobs j WHERE j.id = w.id AND j.campaign_id = $1
-              AND j.status IN ('queued', 'running')`, [id]);
+              AND (j.status = 'queued' OR ($2 AND j.status = 'running'))`, [id, campaign.execution_mode === 'demo']);
         }
         await db.query(`UPDATE batch_campaign_jobs SET status = 'stopped'
-          WHERE campaign_id = $1 AND status IN ('planned', 'queued', 'running')`, [id]);
+          WHERE campaign_id = $1 AND (status IN ('planned', 'queued') OR ($2 AND status = 'running'))`, [id, campaign.execution_mode === 'demo']);
         next = 'stopped';
         break;
       }
@@ -272,19 +339,17 @@ async function withExistingBlueprint(db: PoolClient, input: CreateWebsiteInput):
 // The queue tick, demo adapter work and resulting transitions commit together.
 export async function runBatchWorkerTick() {
   await ensureDbReady();
-  await transaction(async db => {
-    const lock = await db.query<{ acquired: boolean }>(
-      'SELECT pg_try_advisory_xact_lock(1280262980, 1) AS acquired');
-    if (!lock.rows[0].acquired) return;
+  await inTransaction(async db => {
+    await db.query('SELECT pg_advisory_xact_lock(1280262980, 1)');
 
     const { rows } = await db.query<CampaignRow>(`
       SELECT c.* FROM batch_campaigns c
-      WHERE c.status IN ('running', 'paused') AND (
+      WHERE c.execution_mode = 'demo' AND c.status IN ('running', 'paused') AND (
         EXISTS (SELECT 1 FROM batch_campaign_jobs j WHERE j.campaign_id = c.id
                 AND j.status = 'running' AND j.next_poll_at <= NOW())
         OR (c.status = 'running' AND
           (SELECT COUNT(*) FROM batch_campaign_jobs j WHERE j.campaign_id = c.id AND j.status = 'running') < c.concurrency
-          AND (SELECT COUNT(*) FROM batch_campaign_jobs j WHERE j.status = 'running') < $1
+          AND (SELECT COUNT(*) FROM batch_campaign_jobs j WHERE j.status = 'running' OR j.release_status IN ('dispatching', 'monitoring')) < $1
           AND EXISTS (SELECT 1 FROM batch_campaign_jobs j WHERE j.campaign_id = c.id AND j.status = 'queued'))
       )
       ORDER BY c.updated_at, c.id LIMIT 1 FOR UPDATE OF c SKIP LOCKED`, [MAX_BATCH_WORKERS]);
@@ -309,7 +374,7 @@ export async function runBatchWorkerTick() {
     if (campaign.status === 'running') {
       const { rows: [capacity] } = await db.query<{ local: number; total: number }>(`
         SELECT COUNT(*) FILTER (WHERE campaign_id = $1)::int AS local, COUNT(*)::int AS total
-        FROM batch_campaign_jobs WHERE status = 'running'`, [campaign.id]);
+        FROM batch_campaign_jobs WHERE status = 'running' OR release_status IN ('dispatching', 'monitoring')`, [campaign.id]);
       const slots = Math.min(campaign.concurrency - capacity.local, MAX_BATCH_WORKERS - capacity.total);
       const pending = await db.query<JobRow>(`
         SELECT * FROM batch_campaign_jobs WHERE campaign_id = $1 AND status = 'queued'
@@ -353,9 +418,10 @@ async function performJobStep(db: PoolClient, job: JobRow, step: () => Promise<v
 export function startBatchWorker() {
   async function tick() {
     try {
-      await runBatchWorkerTick();
-    } catch (error) {
-      console.error('[Batch worker] Queue tick failed.', error);
+      const results = await Promise.allSettled([runBatchWorkerTick(), runProviderBatchTick()]);
+      for (const result of results) {
+        if (result.status === 'rejected') console.error('[Batch worker] Queue tick failed.', result.reason);
+      }
     } finally {
       setTimeout(tick, 750).unref();
     }

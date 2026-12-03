@@ -1,3 +1,5 @@
+const { join } = require('node:path');
+const { tmpdir } = require('node:os');
 const { defineConfig, devices } = require('@playwright/test');
 
 const port = 3000;
@@ -30,6 +32,8 @@ module.exports = defineConfig({
       NODE_ENV: 'production',
       HOST: '127.0.0.1',
       LOCALSITES_MCP_TRANSPORT: 'demo',
+      LOCALSITES_BATCH_MODE: 'mock',
+      LOCALSITES_BATCH_MOCK_STATE: join(tmpdir(), `localdash-playwright-batch-${process.pid}`),
       LOCALSITES_MCP_URL: '',
       LOCALSITES_MCP_API_KEY: '',
       OWNER_PASSCODE: passcode,

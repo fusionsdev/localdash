@@ -3,7 +3,7 @@ import type { FormEvent } from 'react';
 import { Download, Layers3, Upload } from 'lucide-react';
 import { apiRequest, formatRelativeDate, formatUsd } from '../lib/api.ts';
 import { MAX_BATCH_CSV_LENGTH, MAX_BATCH_WORKERS } from '../shared/batchPlan.ts';
-import type { BatchAction, BatchCampaign, BatchCampaignSummary } from '../shared/batchPlan.ts';
+import type { BatchAction, BatchCampaign, BatchCampaignSummary, BatchMode, BatchProviderMode, BatchReleaseStatus, BatchSite } from '../shared/batchPlan.ts';
 import { getVisualPreset, TEMPLATE_FAMILIES, VISUAL_PRESETS } from '../shared/templateCatalog.ts';
 import type { BlueprintRecord } from '../shared/types.ts';
 
@@ -23,6 +23,22 @@ const actions: Record<BatchAction, string> = {
   retry: 'Retry failed sites', stop: 'Stop campaign',
 };
 
+const modeLabels: Record<BatchMode, string> = { demo: 'Demo Mode', mock: 'Provider mock', live: 'Live draft' };
+const releaseLabels: Record<BatchReleaseStatus, string> = {
+  unapproved: 'Awaiting publish approval', queued: 'Publish queued', dispatching: 'Submitting publish request',
+  monitoring: 'Verifying publication', published: 'Published', blocked: 'Publish blocked', review: 'Provider review required',
+};
+
+function readyForApproval(site: BatchSite) {
+  return site.status === 'completed' && (site.release?.status === 'unapproved' || site.release?.status === 'blocked');
+}
+
+function providerCost(campaign: BatchCampaign): number | null {
+  if (campaign.mode !== 'live') return 0;
+  return campaign.sites.some(site => site.providerCostUsd === null) ? null :
+    campaign.sites.reduce((sum, site) => sum + (site.providerCostUsd ?? 0), 0);
+}
+
 function errorText(error: unknown) {
   return error instanceof Error ? error.message : 'The request could not be completed.';
 }
@@ -31,10 +47,11 @@ function downloadReport(campaign: BatchCampaign) {
   const report = {
     ...campaign,
     reportGeneratedAt: new Date().toISOString(),
-    mode: 'demo',
     estimatedUsd: campaign.sites.reduce((sum, site) => sum + Math.round(site.brief.estimatedTotalCostUsd * 100), 0) / 100,
-    simulatedReservedUsd: campaign.sites.reduce((sum, site) => sum + site.reservedCents, 0) / 100,
-    providerCostUsd: 0,
+    ...(campaign.mode === 'demo' ? {
+      simulatedReservedUsd: campaign.sites.reduce((sum, site) => sum + site.reservedCents, 0) / 100,
+    } : {}),
+    providerCostUsd: providerCost(campaign),
   };
   const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }));
   const link = document.createElement('a');
@@ -46,6 +63,8 @@ function downloadReport(campaign: BatchCampaign) {
 
 export function BatchCampaignPage() {
   const [campaigns, setCampaigns] = useState<BatchCampaignSummary[]>([]);
+  const [providerMode, setProviderMode] = useState<BatchProviderMode | null>(null);
+  const [mode, setMode] = useState<BatchMode>('demo');
   const [blueprints, setBlueprints] = useState<BlueprintRecord[]>([]);
   const [selected, setSelected] = useState('');
   const [campaign, setCampaign] = useState<BatchCampaign | null>(null);
@@ -71,11 +90,12 @@ export function BatchCampaignPage() {
   useEffect(() => {
     let active = true;
     Promise.all([
-      apiRequest<{ campaigns: BatchCampaignSummary[] }>(endpoint),
+      apiRequest<{ campaigns: BatchCampaignSummary[]; providerMode: BatchProviderMode | null }>(endpoint),
       apiRequest<{ blueprints: BlueprintRecord[] }>('/api/blueprints'),
     ]).then(([history, library]) => {
       if (!active) return;
       setCampaigns(history.campaigns);
+      setProviderMode(history.providerMode);
       setBlueprints(library.blueprints);
     }).catch(err => {
       if (active) setError(errorText(err));
@@ -95,7 +115,11 @@ export function BatchCampaignPage() {
         if (controller.signal.aborted) return;
         storeCampaign(current);
         setPollError('');
-        if (current.status === 'running' || current.status === 'paused') timer = window.setTimeout(refresh, 1200);
+        const inFlight = current.sites.some(site => site.status === 'running' ||
+          (site.release && ['queued', 'dispatching', 'monitoring'].includes(site.release.status)));
+        if (current.status === 'running' || current.status === 'paused' || inFlight) {
+          timer = window.setTimeout(refresh, 1200);
+        }
       } catch (err) {
         if (controller.signal.aborted) return;
         setPollError(errorText(err));
@@ -127,7 +151,7 @@ export function BatchCampaignPage() {
       const next = await apiRequest<BatchCampaign>(`${endpoint}/plan`, {
         method: 'POST',
         body: JSON.stringify({
-          id: requestId, name: form.get('name'), csv, blueprintId: form.get('blueprintId'),
+          id: requestId, mode, name: form.get('name'), csv, blueprintId: form.get('blueprintId'),
           strategy: form.get('strategy'), diversity: form.get('diversity'),
           concurrency: Number(form.get('concurrency')), budgetCents: Math.round(Number(form.get('budget')) * 100),
         }),
@@ -159,12 +183,29 @@ export function BatchCampaignPage() {
     }
   }
 
+  async function publish(approvalId: string, siteIds: string[]) {
+    setBusy(true);
+    setError('');
+    try {
+      const next = await apiRequest<BatchCampaign>(`${endpoint}/${selected}/publish`, {
+        method: 'POST', body: JSON.stringify({ approvalId, siteIds, confirm: true }),
+      });
+      storeCampaign(next);
+      return true;
+    } catch (err) {
+      setError(errorText(err));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div className="space-y-6">
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="font-display text-2xl font-semibold tracking-tight">Batch Campaign Studio</h1>
-          <p className={`mt-1 text-sm ${muted}`}>Plan and run multiple website builds in Demo Mode.</p>
+          <p className={`mt-1 text-sm ${muted}`}>Plan batches, review dry-runs, and track each site.</p>
         </div>
         {selected && <button type="button" className={primary} disabled={busy} onClick={() => select('')}>New campaign</button>}
       </header>
@@ -175,9 +216,10 @@ export function BatchCampaignPage() {
           {pollError && <p role="status" className={`text-sm ${muted}`}>Status refresh failed. Retrying. {pollError}</p>}
           {selected ? (campaign ? (
             <CampaignDetail
-              campaign={campaign} busy={busy} approved={approved} setApproved={setApproved}
+              key={campaign.id} campaign={campaign} busy={busy} approved={approved} setApproved={setApproved}
               confirmStop={confirmStop} setConfirmStop={setConfirmStop}
               act={action => void act(action)}
+              publish={publish} providerAvailable={campaign.mode === providerMode}
             />
           ) : <p role="status" className={`text-sm ${muted}`}>Loading campaign…</p>) : (
             <form onSubmit={plan} className={`${panel} space-y-5 p-4 sm:p-6`}>
@@ -186,6 +228,15 @@ export function BatchCampaignPage() {
                 <label className={`${labelStyle} sm:col-span-2`}>Campaign name
                   <input name="name" className={inputStyle} required maxLength={120} placeholder="Southwest education sites" />
                 </label>
+                {providerMode && (
+                  <label className={labelStyle}>Execution mode
+                    <select name="mode" className={inputStyle} value={mode} onChange={event =>
+                      setMode(event.target.value === providerMode ? providerMode : 'demo')}>
+                      <option value="demo">Demo Mode</option>
+                      <option value={providerMode}>{modeLabels[providerMode]}</option>
+                    </select>
+                  </label>
+                )}
                 <label className={labelStyle}>Content blueprint
                   <select name="blueprintId" className={inputStyle} required disabled={!blueprints.length}>
                     {blueprints.length === 0 && <option value="">{loaded ? 'No blueprints available' : 'Loading…'}</option>}
@@ -212,10 +263,16 @@ export function BatchCampaignPage() {
                   </select>
                 </label>
                 <label className={labelStyle}>Campaign budget cap (USD)
-                  <input name="budget" className={inputStyle} type="number" min="0" max="100000" step="0.01" required placeholder="50.00" />
+                  <input key={mode} name="budget" defaultValue={mode === 'demo' ? undefined : 0} className={inputStyle} type="number" min="0" max="100000" step="0.01" required placeholder="50.00" />
                 </label>
               </div>
 
+              {mode !== 'demo' && (
+                <p className={`text-sm ${muted}`}>
+                  The first approval creates noindex drafts. Review their content before selecting sites for a separate publish approval.
+                  {mode === 'mock' && ' This mode uses a local mock and creates no real sites.'}
+                </p>
+              )}
               <div className="space-y-2 border-t border-zinc-200 pt-5 dark:border-zinc-800">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <label htmlFor="batch-csv" className="text-sm font-semibold">Website CSV</label>
@@ -275,7 +332,7 @@ export function BatchCampaignPage() {
 }
 
 function CampaignDetail({
-  campaign, busy, approved, setApproved, confirmStop, setConfirmStop, act,
+  campaign, busy, approved, setApproved, confirmStop, setConfirmStop, act, publish, providerAvailable,
 }: {
   campaign: BatchCampaign;
   busy: boolean;
@@ -284,8 +341,18 @@ function CampaignDetail({
   confirmStop: boolean;
   setConfirmStop: (checked: boolean) => void;
   act: (action: BatchAction) => void;
+  publish: (approvalId: string, siteIds: string[]) => Promise<boolean>;
+  providerAvailable: boolean;
 }) {
-  const { sites, status } = campaign;
+  const { sites, status, mode } = campaign;
+  const [selectedForPublish, setSelectedForPublish] = useState<string[]>([]);
+  const [publishApprovalId, setPublishApprovalId] = useState<string | null>(null);
+  const [releaseConfirmed, setReleaseConfirmed] = useState(false);
+  const providerDrafts = mode !== 'demo';
+  const publishable = status === 'completed' && providerAvailable;
+  const releaseSelection = sites.filter(site => selectedForPublish.includes(site.id) && readyForApproval(site));
+  const charges = providerCost(campaign);
+  const published = sites.filter(site => site.release?.status === 'published').length;
   const estimated = sites.reduce((sum, site) => sum + Math.round(site.brief.estimatedTotalCostUsd * 100), 0);
   const reserved = sites.reduce((sum, site) => sum + site.reservedCents, 0);
   const completed = sites.filter(site => site.status === 'completed').length;
@@ -307,16 +374,17 @@ function CampaignDetail({
             <h2 className="break-words text-xl font-semibold">{campaign.name}</h2>
             <p role="status" className={`mt-1 text-sm ${muted}`}>{statuses[status]} · {campaign.concurrency} {campaign.concurrency === 1 ? 'worker' : 'parallel workers'}</p>
           </div>
+          {providerDrafts && <p className={`text-sm ${muted}`}>{modeLabels[mode]}</p>}
           <button type="button" className={button} onClick={() => downloadReport(campaign)}>
             <Download className="size-4" aria-hidden="true" /> Download report
           </button>
         </div>
         <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           {[
-            ['Sites completed', `${completed} / ${sites.length}`],
+            [providerDrafts ? 'Drafts confirmed' : 'Sites completed', `${completed} / ${sites.length}`],
             ['Estimated cost', formatUsd(estimated / 100)],
             ['Budget cap', formatUsd(campaign.budgetCents / 100)],
-            ['Provider charges', formatUsd(0)],
+            ['Provider charges', charges === null ? 'Unreported' : formatUsd(charges)],
           ].map(([label, value]) => (
             <div key={label} className="rounded-lg bg-zinc-50 p-3 dark:bg-zinc-950">
               <dt className={`text-xs ${muted}`}>{label}</dt>
@@ -325,7 +393,7 @@ function CampaignDetail({
           ))}
         </dl>
         {status !== 'planned' &&
-          <p className={`text-sm ${muted}`}>{active} running · {queued} queued · {failed} failed · {stopped} stopped · {formatUsd(reserved / 100)} reserved in simulation</p>}
+          <p className={`text-sm ${muted}`}>{active} running · {queued} queued · {failed} failed · {stopped} stopped · {providerDrafts ? `${published} published` : `${formatUsd(reserved / 100)} reserved in simulation`}</p>}
         <div className="flex flex-wrap gap-2" aria-label="Template distribution">
           {distribution.map(family => <span key={family.id} className="rounded-md border border-zinc-200 px-2 py-1 text-xs dark:border-zinc-700">{family.name} · {family.count}</span>)}
         </div>
@@ -335,22 +403,24 @@ function CampaignDetail({
             {overBudget ? <p className="text-sm">The estimate exceeds the budget cap. Start a new plan to adjust the import or budget.</p> :
               <label className="flex items-start gap-2 text-sm">
                 <input type="checkbox" className="mt-1" checked={approved} onChange={event => setApproved(event.target.checked)} />
-                I reviewed the dry-run and approve this Demo Mode build.
+                {providerDrafts
+                  ? 'I reviewed the dry-run and approve creating drafts with indexing disabled.'
+                  : 'I reviewed the dry-run and approve this Demo Mode build.'}
               </label>}
-            <button type="button" className={primary} disabled={busy || !approved || overBudget} onClick={() => act('approve')}>{actions.approve}</button>
+            <button type="button" className={primary} disabled={busy || !approved || overBudget || (providerDrafts && !providerAvailable)} onClick={() => act('approve')}>{providerDrafts ? 'Approve draft creation' : actions.approve}</button>
           </div>
         )}
-        {(status === 'running' || status === 'paused' || (status === 'completed' && failed > 0)) && (
+        {(status === 'running' || status === 'paused' || (status === 'completed' && failed > 0 && !providerDrafts)) && (
           <div className="flex flex-wrap gap-2">
             {status === 'running' && <button type="button" className={button} disabled={busy} onClick={() => act('pause')}>{actions.pause}</button>}
             {status === 'paused' && <button type="button" className={primary} disabled={busy} onClick={() => act('resume')}>{actions.resume}</button>}
-            {failed > 0 && <button type="button" className={button} disabled={busy} onClick={() => act('retry')}>{actions.retry}</button>}
+            {!providerDrafts && failed > 0 && <button type="button" className={button} disabled={busy} onClick={() => act('retry')}>{actions.retry}</button>}
             {status !== 'completed' && !confirmStop && (
               <button type="button" className={button} disabled={busy} onClick={() => setConfirmStop(true)}>{actions.stop}</button>
             )}
             {status !== 'completed' && confirmStop && (
               <>
-                <span className={`self-center text-sm ${muted}`}>Stop queued and running sites?</span>
+                <span className={`self-center text-sm ${muted}`}>{providerDrafts ? 'Stop queued drafts? Submitted requests can still complete.' : 'Stop queued and running sites?'}</span>
                 <button type="button" className={button} disabled={busy} onClick={() => act('stop')}>Confirm stop</button>
                 <button type="button" className={button} disabled={busy} onClick={() => setConfirmStop(false)}>Cancel</button>
               </>
@@ -358,6 +428,47 @@ function CampaignDetail({
           </div>
         )}
       </section>
+      {providerDrafts && status === 'completed' && (
+        <section aria-label="Publish approval" className={`${panel} space-y-3 p-4 sm:p-6`}>
+          <h3 className="text-base font-semibold">Publish approval</h3>
+          <p className={`text-sm ${muted}`}>
+            Review the staged pages in the provider and select the sites to publish below.
+            {mode === 'mock' && ' Publish is simulated for this campaign.'}
+          </p>
+          {!providerAvailable && <p className="text-sm">This campaign’s provider mode is unavailable.</p>}
+          {!publishApprovalId ? (
+            <button type="button" className={primary} disabled={busy || !publishable || !releaseSelection.length}
+              onClick={() => { setPublishApprovalId(crypto.randomUUID()); setReleaseConfirmed(false); }}>
+              Review publish selection ({releaseSelection.length})
+            </button>
+          ) : (
+            <div className="space-y-3 rounded-lg border border-amber-200 bg-amber-50 p-4 dark:border-amber-900 dark:bg-amber-950/50">
+              <ul className="list-inside list-disc break-words text-sm">
+                {releaseSelection.map(site => <li key={site.id}>{site.input.domain}</li>)}
+              </ul>
+              <label className="flex items-start gap-2 text-sm">
+                <input type="checkbox" className="mt-1" checked={releaseConfirmed}
+                  onChange={event => setReleaseConfirmed(event.target.checked)} />
+                I reviewed the staged content and approve publishing these sites to the listed domains.
+              </label>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" className={primary}
+                  disabled={busy || !releaseConfirmed || !publishable || !releaseSelection.length}
+                  onClick={async () => {
+                    if (await publish(publishApprovalId, releaseSelection.map(site => site.id))) {
+                      setPublishApprovalId(null);
+                      setSelectedForPublish([]);
+                      setReleaseConfirmed(false);
+                    }
+                  }}>
+                  {mode === 'mock' ? 'Confirm mock publish' : 'Confirm publish'}
+                </button>
+                <button type="button" className={button} disabled={busy} onClick={() => setPublishApprovalId(null)}>Back</button>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
       <section aria-label="Website plan and results" className={panel}>
         <h3 className="border-b border-zinc-200 px-4 py-3 text-sm font-semibold dark:border-zinc-800">Website plan and results</h3>
         <ul className="divide-y divide-zinc-200 dark:divide-zinc-800">
@@ -369,7 +480,7 @@ function CampaignDetail({
                   <p className={`break-words text-xs ${muted}`}>{site.input.brandName} · {site.input.locationCity}, {site.input.locationState}</p>
                 </div>
                 <span className="rounded-md bg-zinc-100 px-2 py-1 text-xs font-medium dark:bg-zinc-800">
-                  {site.status === 'planned' ? 'Dry-run ready' : statuses[site.status]}{site.status === 'running' ? ` · ${site.progress}%` : ''}
+                  {site.status === 'planned' ? 'Dry-run ready' : providerDrafts && site.status === 'completed' ? 'Draft confirmed' : statuses[site.status]}{site.status === 'running' ? ` · ${site.progress}%` : ''}
                 </span>
               </div>
               <p className={`break-words text-xs ${muted}`}>
@@ -377,13 +488,41 @@ function CampaignDetail({
                 {site.sourceDomain ? ` · Source ${site.sourceDomain}` : ''}
               </p>
               {site.error && <p className="break-words text-xs text-red-700 dark:text-red-400">{site.error}</p>}
+              {site.remoteId && <p className={`break-words text-xs ${muted}`}>Provider draft ID · {site.remoteId}</p>}
+              {site.previewUrl && mode === 'live' && (
+                <a className="text-sm underline" href={site.previewUrl} target="_blank" rel="noreferrer">Open draft preview</a>
+              )}
+              {site.release && site.status === 'completed' && (
+                <div className="space-y-2">
+                  <p role="status" className={`text-xs ${muted}`}>{releaseLabels[site.release.status]}</p>
+                  {site.release.error && <p className="break-words text-xs text-red-700 dark:text-red-400">{site.release.error}</p>}
+                  {site.release.publishedUrl && (
+                    mode === 'mock' ? <p className="break-words text-xs">Mock destination · {site.release.publishedUrl}</p> :
+                      <a className="break-words text-sm underline" href={site.release.publishedUrl} target="_blank" rel="noreferrer">{site.release.publishedUrl}</a>
+                  )}
+                  {publishable && readyForApproval(site) && (
+                    <label className="flex items-center gap-2 text-sm">
+                      <input type="checkbox" disabled={busy || Boolean(publishApprovalId)} checked={selectedForPublish.includes(site.id)}
+                        onChange={event => {
+                          const checked = event.target.checked;
+                          setSelectedForPublish(current => checked ? [...current, site.id] : current.filter(id => id !== site.id));
+                        }} />
+                      Select {site.input.domain} for publish
+                    </label>
+                  )}
+                </div>
+              )}
               {site.qa && <p className={`text-xs ${muted}`}>Simulated QA · {site.qa.passed} passed · {site.qa.warned} warnings · {site.qa.failed} failed</p>}
               <details className={`text-xs ${muted}`}>
                 <summary className="cursor-pointer">Dry-run brief{site.warnings.length > 0 ? ` · ${site.warnings.length} warnings` : ''}</summary>
                 <ul className="mt-2 space-y-1 break-words">
                   {site.brief.siteArchitecture.map(page => <li key={page.path}>{page.path} · {page.title}</li>)}
                   {site.warnings.map(warning => <li key={warning}>{warning}</li>)}
+                  {providerDrafts && site.brief.complianceNotes.map(note => <li key={note}>{note}</li>)}
                 </ul>
+                {providerDrafts && site.brief.rawMcpSummary && (
+                  <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words">{site.brief.rawMcpSummary}</pre>
+                )}
               </details>
             </li>
           ))}

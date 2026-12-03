@@ -112,3 +112,50 @@ test('plans, approves and reports a persistent demo campaign', async ({ page }, 
   expect(fits).toBe(true);
   expect(pageErrors).toEqual([]);
 });
+
+test('requires a second approval to publish selected provider drafts', async ({ page }, info) => {
+  const mobile = info.project.name.startsWith('mobile');
+  const tag = `${mobile ? 'mobile' : 'desktop'}-${Date.now()}`;
+  const first = `draft-first-${tag}.example`;
+  const second = `draft-second-${tag}.example`;
+  const csv = `brand_name,domain,city,state\nFirst fixture,${first},Mesa,AZ\nSecond fixture,${second},Tempe,AZ`;
+
+  await page.goto('/');
+  await page.getByLabel('Master Passcode').fill(PASSCODE);
+  await page.getByRole('button', { name: 'Unlock Workspace' }).click();
+  if (mobile) await page.getByRole('button', { name: 'Open menu' }).click();
+  await page.getByRole('navigation').getByRole('button', { name: 'Batch Campaign Studio' }).click();
+  await page.getByLabel('Execution mode').selectOption('mock');
+  await page.getByLabel('Campaign name').fill(`Mock release ${tag}`);
+  await page.getByLabel('Website CSV').fill(csv);
+  await page.getByRole('button', { name: 'Run campaign dry-run' }).click();
+
+  const report = page.getByRole('region', { name: 'Campaign report' });
+  const draftApproval = report.getByRole('button', { name: 'Approve draft creation' });
+  await expect(draftApproval).toBeDisabled();
+  await expect(page.getByRole('region', { name: 'Publish approval' })).toHaveCount(0);
+  await report.getByRole('checkbox').check();
+  await draftApproval.click();
+
+  const results = page.getByRole('region', { name: 'Website plan and results' });
+  await expect(results.getByText('Draft confirmed', { exact: true })).toHaveCount(2);
+  await expect(results.getByText('Awaiting publish approval', { exact: true })).toHaveCount(2);
+  const publish = page.getByRole('region', { name: 'Publish approval' });
+  await expect(publish.getByRole('button', { name: /Review publish selection/ })).toBeDisabled();
+  await results.getByLabel(`Select ${first} for publish`).check();
+  await publish.getByRole('button', { name: 'Review publish selection (1)' }).click();
+  await expect(publish.getByText(first, { exact: true })).toBeVisible();
+  await expect(publish.getByText(second, { exact: true })).toHaveCount(0);
+  const confirm = publish.getByRole('button', { name: 'Confirm mock publish' });
+  await expect(confirm).toBeDisabled();
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.screenshot({ path: info.outputPath('mock-publish-approval.png'), fullPage: true });
+
+  await publish.getByRole('checkbox').check();
+  await confirm.click();
+  await expect(results.getByText(`Mock destination · https://${first}/`, { exact: true })).toBeVisible({ timeout: 15000 });
+  await expect(results.getByLabel(`Select ${second} for publish`)).toBeEnabled();
+  await expect(results.getByText('Awaiting publish approval', { exact: true })).toHaveCount(1);
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.screenshot({ path: info.outputPath('mock-publish-report.png'), fullPage: true });
+});

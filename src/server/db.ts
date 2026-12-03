@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { Pool } from 'pg';
+import type { PoolClient } from 'pg';
 
 const connectionString =
   process.env.DATABASE_URL_POOLED || process.env.DATABASE_URL || '';
@@ -32,6 +33,21 @@ export async function ensureDbReady(): Promise<void> {
     });
   }
   return initPromise;
+}
+
+export async function inTransaction<T>(run: (client: PoolClient) => Promise<T>): Promise<T> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await run(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 async function initializeSchemaAndSeed(): Promise<void> {
@@ -182,6 +198,31 @@ async function initializeSchemaAndSeed(): Promise<void> {
       CREATE INDEX IF NOT EXISTS batch_jobs_active
         ON batch_campaign_jobs (status, campaign_id, next_poll_at)
         WHERE status IN ('queued', 'running');
+
+      ALTER TABLE batch_campaigns ADD COLUMN IF NOT EXISTS execution_mode TEXT NOT NULL DEFAULT 'demo'
+        CHECK (execution_mode IN ('demo', 'mock', 'live'));
+      ALTER TABLE batch_campaigns ADD COLUMN IF NOT EXISTS provider_fingerprint TEXT;
+      ALTER TABLE batch_campaign_jobs ADD COLUMN IF NOT EXISTS remote_site_id TEXT;
+      ALTER TABLE batch_campaign_jobs ADD COLUMN IF NOT EXISTS preview_url TEXT;
+      ALTER TABLE batch_campaign_jobs ADD COLUMN IF NOT EXISTS provider_deadline TIMESTAMPTZ;
+      ALTER TABLE batch_campaign_jobs ADD COLUMN IF NOT EXISTS release_status TEXT NOT NULL DEFAULT 'unapproved'
+        CHECK (release_status IN ('unapproved', 'queued', 'dispatching', 'monitoring', 'published', 'blocked', 'review'));
+      ALTER TABLE batch_campaign_jobs ADD COLUMN IF NOT EXISTS release_approval_id UUID;
+      ALTER TABLE batch_campaign_jobs ADD COLUMN IF NOT EXISTS release_approved_at TIMESTAMPTZ;
+      ALTER TABLE batch_campaign_jobs ADD COLUMN IF NOT EXISTS release_error TEXT;
+      ALTER TABLE batch_campaign_jobs ADD COLUMN IF NOT EXISTS released_url TEXT;
+      ALTER TABLE batch_campaign_jobs ADD COLUMN IF NOT EXISTS provider_cost_usd NUMERIC(12, 4);
+      CREATE TABLE IF NOT EXISTS batch_release_approvals (
+        id UUID PRIMARY KEY,
+        campaign_id UUID NOT NULL REFERENCES batch_campaigns(id) ON DELETE CASCADE,
+        site_ids UUID[] NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS batch_jobs_remote_site
+        ON batch_campaign_jobs (remote_site_id) WHERE remote_site_id IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS batch_jobs_release_active
+        ON batch_campaign_jobs (release_status, next_poll_at)
+        WHERE release_status IN ('queued', 'dispatching', 'monitoring');
 
       -- Missing provider costs remain unknown rather than being reported as zero.
       ALTER TABLE cost_entries ALTER COLUMN actual_cost_usd DROP NOT NULL;
