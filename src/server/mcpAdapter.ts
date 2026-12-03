@@ -30,7 +30,7 @@ const REQUIRED_MCP_TOOLS = [
   'publish_website',
 ];
 
-interface InternalSettings {
+export interface InternalSettings {
   transportMode: McpTransportMode;
   mcpEndpointUrl: string;
   mcpAuthType: 'bearer' | 'api_key' | 'none';
@@ -146,9 +146,10 @@ export function mapJobRow(row: Record<string, unknown>): BuildJobRecord {
   };
 }
 
-async function withLiveMcpClient<T>(
+export async function withLiveMcpClient<T>(
   settings: InternalSettings,
-  fn: (client: Client) => Promise<T>
+  fn: (client: Client) => Promise<T>,
+  signal?: AbortSignal
 ): Promise<T> {
   const makeClient = () =>
     new Client(
@@ -177,7 +178,7 @@ async function withLiveMcpClient<T>(
       const transport = new StreamableHTTPClientTransport(url, {
         requestInit: { headers },
       });
-      await httpClient.connect(transport);
+      await httpClient.connect(transport, { signal });
       connectedHttp = true;
     } catch (err) {
       httpErrMessage = err instanceof Error ? err.message : String(err);
@@ -192,12 +193,13 @@ async function withLiveMcpClient<T>(
       }
     }
 
+    signal?.throwIfAborted();
     const sseClient = makeClient();
     try {
       const sseTransport = new SSEClientTransport(url, {
         requestInit: { headers },
       });
-      await sseClient.connect(sseTransport);
+      await sseClient.connect(sseTransport, { signal });
       try {
         return await fn(sseClient);
       } finally {
@@ -232,8 +234,8 @@ async function withLiveMcpClient<T>(
       args,
       env: { ...process.env, ...parsedEnv } as Record<string, string>,
     });
-    await stdioClient.connect(transport);
     try {
+      await stdioClient.connect(transport, { signal });
       return await fn(stdioClient);
     } finally {
       await stdioClient.close().catch(() => undefined);
@@ -243,7 +245,7 @@ async function withLiveMcpClient<T>(
   throw new Error('Live MCP transport is not active (DEMO MODE).');
 }
 
-function parseMcpToolJson(result: unknown): Record<string, unknown> {
+export function parseMcpToolJson(result: unknown): Record<string, unknown> {
   if (!result || typeof result !== 'object') return {};
   const r = result as {
     isError?: boolean;

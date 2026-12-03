@@ -5,6 +5,9 @@ export const MAX_BATCH_SITES = 100;
 export const MAX_BATCH_WORKERS = 5;
 export const MAX_BATCH_CSV_LENGTH = 64_000;
 
+export type BatchMode = 'demo' | 'mock' | 'live';
+export type BatchProviderMode = Exclude<BatchMode, 'demo'>;
+export type BatchReleaseStatus = 'unapproved' | 'queued' | 'dispatching' | 'monitoring' | 'published' | 'blocked' | 'review';
 export type BatchDiversity = 'auto' | 'rotation' | 'manual';
 export type BatchStrategy = 'fresh' | 'clone' | 'hybrid';
 export type BatchStatus = 'planned' | 'running' | 'paused' | 'completed' | 'stopped';
@@ -14,6 +17,7 @@ export type BatchAction = 'approve' | 'pause' | 'resume' | 'retry' | 'stop';
 export interface BatchCampaignSummary {
   id: string;
   name: string;
+  mode: BatchMode;
   status: BatchStatus;
   concurrency: number;
   budgetCents: number;
@@ -34,6 +38,15 @@ export interface BatchSite {
   reservedCents: number;
   error: string | null;
   qa: QaScoreSummary | null;
+  remoteId: string | null;
+  previewUrl: string | null;
+  providerCostUsd: number | null;
+  release: {
+    status: BatchReleaseStatus;
+    approvedAt: string | null;
+    publishedUrl: string | null;
+    error: string | null;
+  } | null;
 }
 
 export interface BatchCampaign extends BatchCampaignSummary {
