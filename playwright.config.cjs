@@ -20,14 +20,15 @@ module.exports = defineConfig({
     { name: 'mobile-chromium', use: { ...devices['Pixel 7'] } },
   ],
   webServer: {
-    command: 'bun run dev',
+    command: 'bun server.ts',
     url: `http://127.0.0.1:${port}/api/health`,
     reuseExistingServer: false,
     timeout: 60000,
     env: {
       ...process.env,
       PORT: String(port),
-      NODE_ENV: 'development',
+      NODE_ENV: 'production',
+      HOST: '127.0.0.1',
       LOCALSITES_MCP_TRANSPORT: 'demo',
       LOCALSITES_MCP_URL: '',
       LOCALSITES_MCP_API_KEY: '',

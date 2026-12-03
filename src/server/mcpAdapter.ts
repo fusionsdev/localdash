@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import type { PoolClient } from 'pg';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -43,9 +44,11 @@ interface InternalSettings {
   requireQaPassBeforePublish: boolean;
 }
 
-export async function getInternalSettings(): Promise<InternalSettings> {
+type Queryable = Pick<PoolClient, 'query'>;
+
+export async function getInternalSettings(db: Queryable = pool): Promise<InternalSettings> {
   await ensureDbReady();
-  const res = await pool.query('SELECT * FROM app_settings WHERE id = 1');
+  const res = await db.query('SELECT * FROM app_settings WHERE id = 1');
   const row = res.rows[0];
 
   const envUrl = (process.env.LOCALSITES_MCP_URL || '').trim();
@@ -740,6 +743,7 @@ export class LocalSitesMcpAdapter {
     websiteId?: string;
     input: CreateWebsiteInput;
     dryRun: boolean;
+    demo?: { db: PoolClient; brief: DryRunBrief };
   }): Promise<{
     mode: McpTransportMode;
     isDemo: boolean;
@@ -747,8 +751,9 @@ export class LocalSitesMcpAdapter {
     dryRunBrief?: DryRunBrief;
     job?: BuildJobRecord;
   }> {
-    const settings = await getInternalSettings();
-    await ensureDbReady();
+    const db = params.demo?.db ?? pool;
+    const configured = await getInternalSettings(db);
+    const settings: InternalSettings = params.demo ? { ...configured, transportMode: 'demo' } : configured;
 
     const normalizedDomain = params.input.domain
       .trim()
@@ -761,18 +766,9 @@ export class LocalSitesMcpAdapter {
       params.input.templatePresetId, normalizedDomain || params.input.brandName
     );
 
-    const totalPages =
-      4 +
-      params.input.services.length * 2 +
-      params.input.serviceAreas.length +
-      params.input.blogTopics.length;
-    const totalImages = Math.max(6, Math.round(totalPages * 0.65));
-    const estimatedContentTokens = totalPages * 3600;
-    const estimatedContentCostUsd = Number(((estimatedContentTokens / 1000) * 0.062).toFixed(2));
-    const estimatedImageCostUsd = Number((totalImages * 0.2).toFixed(2));
-    const estimatedTotalCostUsd = Number(
-      (estimatedContentCostUsd + estimatedImageCostUsd).toFixed(2)
-    );
+    const demoBrief = params.demo?.brief ?? createDemoBrief({ ...params.input, domain: normalizedDomain });
+    const { estimatedPages: totalPages, estimatedImages: totalImages, estimatedContentTokens,
+      estimatedContentCostUsd, estimatedImageCostUsd, estimatedTotalCostUsd } = demoBrief;
 
     if (!params.dryRun && settings.transportMode !== 'demo') {
       // Reserve estimated spending before dispatch; the real provider can cost
@@ -931,30 +927,6 @@ export class LocalSitesMcpAdapter {
 
     // Explicit DEMO MODE execution persisted in Neon PostgreSQL
     const websiteId = params.websiteId || crypto.randomUUID();
-    const brief: DryRunBrief = {
-      mode: 'demo',
-      isDemo: true,
-      estimatedPages: totalPages,
-      estimatedImages: totalImages,
-      estimatedContentTokens,
-      estimatedContentCostUsd,
-      estimatedImageCostUsd,
-      estimatedTotalCostUsd,
-      estimatedDurationMinutes: Math.max(4, Math.round(totalPages * 0.4)),
-      siteArchitecture: buildArchitecturePreview(params.input),
-      complianceNotes: [
-        'DEMO MODE simulation — no external LocalSites.pro credits consumed',
-        'Visual preset: ' + visualPreset.name + ' (v' + visualPreset.version + ')',
-        'Above-the-fold US loan referral & non-lender disclaimer configured',
-        'Representative APR range tables structured without guaranteed-approval claims',
-      ],
-      warnings:
-        params.input.blogTopics.length < 2
-          ? ['Recommend adding at least 2 educational blog guides for stronger topical depth.']
-          : [],
-      generatedAt: new Date().toISOString(),
-    };
-
     const stage = params.dryRun ? 'user_approval' : 'monitoring';
     const status = params.dryRun ? 'awaiting_approval' : 'building';
 
@@ -965,37 +937,38 @@ export class LocalSitesMcpAdapter {
       stage,
       status,
       isDemo: true,
-      brief,
-    });
+      brief: demoBrief,
+    }, db);
 
-    const website = await fetchWebsiteById(websiteId);
+    const website = await fetchWebsiteById(websiteId, db);
     let job: BuildJobRecord | undefined;
     if (!params.dryRun) {
-      job = await createJobAndCosts(website, settings, 'create_website', brief, true);
+      job = await createJobAndCosts(website, settings, 'create_website', demoBrief, true, db);
     }
 
     return {
       mode: 'demo',
       isDemo: true,
       website,
-      dryRunBrief: brief,
+      dryRunBrief: demoBrief,
       job,
     };
   }
 
-  async get_website_status(websiteId: string): Promise<{
+  async get_website_status(websiteId: string, demoTransaction?: PoolClient): Promise<{
     mode: McpTransportMode;
     isDemo: boolean;
     website: WebsiteRecord;
     latestJob: BuildJobRecord | null;
     remoteDetails?: Record<string, unknown>;
   }> {
-    const settings = await getInternalSettings();
-    await ensureDbReady();
-    const website = await fetchWebsiteById(websiteId);
+    const db = demoTransaction ?? pool;
+    const settings = await getInternalSettings(db);
+    const website = await fetchWebsiteById(websiteId, db);
+    if (demoTransaction && !website.isDemo) throw new Error('Campaign sites must remain in Demo Mode.');
     let remoteDetails: Record<string, unknown> | undefined;
 
-    if (settings.transportMode !== 'demo' && website.externalMcpId && !website.isDemo) {
+    if (!demoTransaction && settings.transportMode !== 'demo' && website.externalMcpId && !website.isDemo) {
       const remote = await withLiveMcpClient(settings, async (client) => {
         const res = await client.callTool({
           name: 'get_website_status',
@@ -1016,7 +989,7 @@ export class LocalSitesMcpAdapter {
         : snapshot.currentStep;
       const liveUrl = snapshot.liveUrl;
 
-      const existingJob = await pool.query(
+      const existingJob = await db.query(
         'SELECT id, job_type FROM build_jobs WHERE website_id = $1 ORDER BY started_at DESC LIMIT 1',
         [websiteId]
       );
@@ -1025,17 +998,17 @@ export class LocalSitesMcpAdapter {
       if (snapshot.costUsd !== null && existingJob.rows.length > 0 &&
           ['create_website', 'retry_images'].includes(String(existingJob.rows[0].job_type))) {
         const jobId = String(existingJob.rows[0].id);
-        const costRow = await pool.query(
+        const costRow = await db.query(
           `SELECT id FROM cost_entries WHERE job_id = $1 AND category = 'provider_total' LIMIT 1`,
           [jobId]
         );
         if (costRow.rows.length > 0) {
-          await pool.query(
+          await db.query(
             `UPDATE cost_entries SET actual_cost_usd = $1 WHERE id = $2`,
             [snapshot.costUsd, costRow.rows[0].id]
           );
         } else {
-          await pool.query(
+          await db.query(
             `INSERT INTO cost_entries
               (id, website_id, job_id, category, provider_model, units, unit_label,
                estimated_cost_usd, actual_cost_usd, is_demo)
@@ -1046,7 +1019,7 @@ export class LocalSitesMcpAdapter {
       }
 
       if (existingJob.rows.length > 0) {
-        await pool.query(
+        await db.query(
           `UPDATE build_jobs
            SET progress_pct = $1,
                image_failures_count = $7,
@@ -1067,7 +1040,7 @@ export class LocalSitesMcpAdapter {
           ]
         );
       } else {
-        await pool.query(
+        await db.query(
           `INSERT INTO build_jobs (
             id, website_id, job_type, status, progress_pct, current_step,
             mcp_mode, result_json, completed_at
@@ -1089,13 +1062,13 @@ export class LocalSitesMcpAdapter {
       // asynchronously; initial creation still requires QA before approval.
       const latestType = String(existingJob.rows[0]?.job_type || 'create_website');
       if (isFailed) {
-        await pool.query(
+        await db.query(
           `UPDATE websites SET status = 'failed', updated_at = NOW() WHERE id = $1`,
           [websiteId]
         );
       } else if (isDone) {
         const isPublish = latestType === 'publish_website';
-        await pool.query(
+        await db.query(
           `UPDATE websites SET
             status = $1, workflow_stage = $2,
             published_url = COALESCE($3, published_url),
@@ -1110,7 +1083,7 @@ export class LocalSitesMcpAdapter {
       }
     } else {
       // Demo mode realistic job progression when checking status
-      const jobRes = await pool.query(
+      const jobRes = await db.query(
         'SELECT * FROM build_jobs WHERE website_id = $1 ORDER BY started_at DESC LIMIT 1',
         [websiteId]
       );
@@ -1124,7 +1097,7 @@ export class LocalSitesMcpAdapter {
             ? 'Generating service area pages, canonical tags & loan disclaimers...'
             : 'Scaffolding core architecture & rendering hero/service images...';
 
-        await pool.query(
+        await db.query(
           `UPDATE build_jobs
            SET status = $1,
                progress_pct = $2,
@@ -1135,17 +1108,17 @@ export class LocalSitesMcpAdapter {
         );
 
         if (isDone) {
-          await pool.query(
+          await db.query(
             `UPDATE websites SET status = 'qa_review', workflow_stage = 'qa', updated_at = NOW() WHERE id = $1`,
             [websiteId]
           );
-          await runFullQaAudit(websiteId);
+          await runFullQaAudit(websiteId, db);
         }
       }
     }
 
-    const updatedSite = await fetchWebsiteById(websiteId);
-    const jobRes = await pool.query(
+    const updatedSite = await fetchWebsiteById(websiteId, db);
+    const jobRes = await db.query(
       `SELECT bj.*, w.brand_name AS website_brand, w.domain AS website_domain
        FROM build_jobs bj
        JOIN websites w ON w.id = bj.website_id
@@ -1155,7 +1128,7 @@ export class LocalSitesMcpAdapter {
     );
 
     return {
-      mode: settings.transportMode,
+      mode: demoTransaction ? 'demo' : settings.transportMode,
       isDemo: settings.transportMode === 'demo' || updatedSite.isDemo,
       website: updatedSite,
       latestJob: jobRes.rows[0] ? mapJobRow(jobRes.rows[0]) : null,
@@ -1163,18 +1136,19 @@ export class LocalSitesMcpAdapter {
     };
   }
 
-  async stop_website_build(websiteId: string, force = false): Promise<{
+  async stop_website_build(websiteId: string, force = false, demoTransaction?: PoolClient): Promise<{
     mode: McpTransportMode;
     isDemo: boolean;
     website: WebsiteRecord;
     message: string;
   }> {
-    const settings = await getInternalSettings();
-    await ensureDbReady();
-    const website = await fetchWebsiteById(websiteId);
+    const db = demoTransaction ?? pool;
+    const settings = await getInternalSettings(db);
+    const website = await fetchWebsiteById(websiteId, db);
+    if (demoTransaction && !website.isDemo) throw new Error('Campaign sites must remain in Demo Mode.');
     let message = 'Build stopped.';
 
-    if (settings.transportMode !== 'demo' && website.externalMcpId && !website.isDemo) {
+    if (!demoTransaction && settings.transportMode !== 'demo' && website.externalMcpId && !website.isDemo) {
       const remote = await withLiveMcpClient(settings, async (client) => {
         const res = await client.callTool({
           name: 'stop_website_build',
@@ -1187,7 +1161,7 @@ export class LocalSitesMcpAdapter {
       }
     }
 
-    await pool.query(
+    await db.query(
       `UPDATE build_jobs
        SET status = 'failed',
            error_message = 'Stopped by owner via stop_website_build',
@@ -1195,15 +1169,15 @@ export class LocalSitesMcpAdapter {
        WHERE website_id = $1 AND status IN ('queued', 'running')`,
       [websiteId]
     );
-    await pool.query(
+    await db.query(
       `UPDATE websites SET status = 'draft', updated_at = NOW() WHERE id = $1 AND status = 'building'`,
       [websiteId]
     );
 
     return {
-      mode: settings.transportMode,
+      mode: demoTransaction ? 'demo' : settings.transportMode,
       isDemo: settings.transportMode === 'demo' || website.isDemo,
-      website: await fetchWebsiteById(websiteId),
+      website: await fetchWebsiteById(websiteId, db),
       message,
     };
   }
@@ -1446,13 +1420,13 @@ export class LocalSitesMcpAdapter {
   }
 }
 
-export async function runFullQaAudit(websiteId: string): Promise<{
+export async function runFullQaAudit(websiteId: string, db: Queryable = pool): Promise<{
   checks: QaCheckRecord[];
   summary: QaScoreSummary;
 }> {
   await ensureDbReady();
-  const website = await fetchWebsiteById(websiteId);
-  const failedImageRes = await pool.query(
+  const website = await fetchWebsiteById(websiteId, db);
+  const failedImageRes = await db.query(
     `SELECT COALESCE(image_failures_count, 0)::int AS failed_imgs
      FROM build_jobs WHERE website_id = $1 ORDER BY started_at DESC LIMIT 1`,
     [websiteId]
@@ -1758,7 +1732,7 @@ export async function runFullQaAudit(websiteId: string): Promise<{
   }
 
   for (const c of checksToUpsert) {
-    await pool.query(
+    await db.query(
       `INSERT INTO qa_checks (id, website_id, category, check_key, title, status, details, auto_fix_hint, checked_at)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW())
        ON CONFLICT (website_id, check_key)
@@ -1771,14 +1745,14 @@ export async function runFullQaAudit(websiteId: string): Promise<{
     );
   }
 
-  return syncWebsiteQaSummary(websiteId);
+  return syncWebsiteQaSummary(websiteId, db);
 }
 
-export async function syncWebsiteQaSummary(websiteId: string): Promise<{
+export async function syncWebsiteQaSummary(websiteId: string, db: Queryable = pool): Promise<{
   checks: QaCheckRecord[];
   summary: QaScoreSummary;
 }> {
-  const res = await pool.query(
+  const res = await db.query(
     `SELECT qc.*, w.brand_name AS website_brand, w.domain AS website_domain
      FROM qa_checks qc
      JOIN websites w ON w.id = qc.website_id
@@ -1813,7 +1787,7 @@ export async function syncWebsiteQaSummary(websiteId: string): Promise<{
     lastRunAt: new Date().toISOString(),
   };
 
-  await pool.query(
+  await db.query(
     `UPDATE websites
      SET qa_score_summary_json = $1::jsonb,
          status = CASE
@@ -1832,12 +1806,52 @@ export async function syncWebsiteQaSummary(websiteId: string): Promise<{
   return { checks, summary };
 }
 
-export async function fetchWebsiteById(id: string): Promise<WebsiteRecord> {
-  const res = await pool.query('SELECT * FROM websites WHERE id = $1', [id]);
+export async function fetchWebsiteById(id: string, db: Queryable = pool): Promise<WebsiteRecord> {
+  const res = await db.query('SELECT * FROM websites WHERE id = $1', [id]);
   if (res.rows.length === 0) {
     throw new Error('Website not found.');
   }
   return mapWebsiteRow(res.rows[0]);
+}
+
+export function createDemoBrief(input: CreateWebsiteInput): DryRunBrief {
+  const visualPreset = resolveVisualPreset(input.templatePresetId, input.domain || input.brandName);
+  const totalPages =
+    4 +
+    input.services.length * 2 +
+    input.serviceAreas.length +
+    input.blogTopics.length;
+  const totalImages = Math.max(6, Math.round(totalPages * 0.65));
+  const estimatedContentTokens = totalPages * 3600;
+  const estimatedContentCostUsd = Number(((estimatedContentTokens / 1000) * 0.062).toFixed(2));
+  const estimatedImageCostUsd = Number((totalImages * 0.2).toFixed(2));
+  const estimatedTotalCostUsd = Number(
+    (estimatedContentCostUsd + estimatedImageCostUsd).toFixed(2)
+  );
+
+  return {
+    mode: 'demo',
+    isDemo: true,
+    estimatedPages: totalPages,
+    estimatedImages: totalImages,
+    estimatedContentTokens,
+    estimatedContentCostUsd,
+    estimatedImageCostUsd,
+    estimatedTotalCostUsd,
+    estimatedDurationMinutes: Math.max(4, Math.round(totalPages * 0.4)),
+    siteArchitecture: buildArchitecturePreview(input),
+    complianceNotes: [
+      'DEMO MODE simulation — no external LocalSites.pro credits consumed',
+      'Visual preset: ' + visualPreset.name + ' (v' + visualPreset.version + ')',
+      'Above-the-fold US loan referral & non-lender disclaimer configured',
+      'Representative APR range tables structured without guaranteed-approval claims',
+    ],
+    warnings:
+      input.blogTopics.length < 2
+        ? ['Recommend adding at least 2 educational blog guides for stronger topical depth.']
+        : [],
+    generatedAt: new Date().toISOString(),
+  };
 }
 
 function buildArchitecturePreview(input: CreateWebsiteInput) {
@@ -1873,13 +1887,13 @@ async function upsertWebsiteRecord(params: {
   status: WebsiteRecord['status'];
   isDemo: boolean;
   brief: DryRunBrief;
-}): Promise<void> {
+}, db: Queryable = pool): Promise<void> {
   const defaultDisclosure =
     params.input.disclosureText && params.input.disclosureText.trim().length > 0
       ? params.input.disclosureText.trim()
       : 'Educational Resource Notice: This site provides US loan education and connects consumers with licensed lending partners. Not a direct lender or commitment to lend.';
 
-  await pool.query(
+  await db.query(
     `INSERT INTO websites (
       id, external_mcp_id, brand_name, domain, niche, location_city, location_state,
       keywords, services, service_areas, blog_topics, blueprint_id, workflow_stage, status,
@@ -1933,10 +1947,11 @@ async function createJobAndCosts(
   settings: InternalSettings,
   jobType: BuildJobRecord['jobType'],
   brief: DryRunBrief | null,
-  isDemo: boolean
+  isDemo: boolean,
+  db: Queryable = pool
 ): Promise<BuildJobRecord> {
   const jobId = crypto.randomUUID();
-  await pool.query(
+  await db.query(
     `INSERT INTO build_jobs (
       id, website_id, job_type, status, progress_pct, current_step,
       image_failures_count, mcp_mode, payload_json
@@ -1958,7 +1973,7 @@ async function createJobAndCosts(
   const imageCount = brief?.estimatedImages ?? 10;
   const imageCost = brief?.estimatedImageCostUsd ?? 2.0;
 
-  await pool.query(
+  await db.query(
     `INSERT INTO cost_entries (
       id, website_id, job_id, category, provider_model, units, unit_label,
       estimated_cost_usd, actual_cost_usd, is_demo
@@ -1982,7 +1997,7 @@ async function createJobAndCosts(
     ]
   );
 
-  const res = await pool.query(
+  const res = await db.query(
     `SELECT bj.*, w.brand_name AS website_brand, w.domain AS website_domain
      FROM build_jobs bj JOIN websites w ON w.id = bj.website_id WHERE bj.id = $1`,
     [jobId]

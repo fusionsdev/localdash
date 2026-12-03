@@ -37,6 +37,8 @@ export async function ensureDbReady(): Promise<void> {
 async function initializeSchemaAndSeed(): Promise<void> {
   const client = await pool.connect();
   try {
+    await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock(1280262980, 0)');
     await client.query(`
       CREATE TABLE IF NOT EXISTS owner_auth (
         id INTEGER PRIMARY KEY DEFAULT 1,
@@ -144,6 +146,43 @@ async function initializeSchemaAndSeed(): Promise<void> {
         recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
 
+      CREATE TABLE IF NOT EXISTS batch_campaigns (
+        id UUID PRIMARY KEY,
+        name TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'planned'
+          CHECK (status IN ('planned', 'running', 'paused', 'completed', 'stopped')),
+        concurrency INTEGER NOT NULL CHECK (concurrency BETWEEN 1 AND 5),
+        budget_cents INTEGER NOT NULL CHECK (budget_cents >= 0),
+        strategy TEXT NOT NULL CHECK (strategy IN ('fresh', 'clone', 'hybrid')),
+        diversity TEXT NOT NULL CHECK (diversity IN ('auto', 'rotation', 'manual')),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      CREATE TABLE IF NOT EXISTS batch_campaign_jobs (
+        id UUID PRIMARY KEY,
+        campaign_id UUID NOT NULL REFERENCES batch_campaigns(id) ON DELETE CASCADE,
+        position INTEGER NOT NULL,
+        input_json JSONB NOT NULL,
+        source_domain TEXT NOT NULL,
+        brief_json JSONB NOT NULL,
+        warning_json JSONB NOT NULL,
+        status TEXT NOT NULL DEFAULT 'planned'
+          CHECK (status IN ('planned', 'queued', 'running', 'completed', 'failed', 'stopped')),
+        progress INTEGER NOT NULL DEFAULT 0 CHECK (progress BETWEEN 0 AND 100),
+        attempts INTEGER NOT NULL DEFAULT 0,
+        estimate_cents INTEGER NOT NULL CHECK (estimate_cents >= 0),
+        reserved_cents INTEGER NOT NULL DEFAULT 0 CHECK (reserved_cents >= 0),
+        next_poll_at TIMESTAMPTZ,
+        error TEXT,
+        qa_json JSONB,
+        UNIQUE (campaign_id, position)
+      );
+
+      CREATE INDEX IF NOT EXISTS batch_jobs_active
+        ON batch_campaign_jobs (status, campaign_id, next_poll_at)
+        WHERE status IN ('queued', 'running');
+
       -- Missing provider costs remain unknown rather than being reported as zero.
       ALTER TABLE cost_entries ALTER COLUMN actual_cost_usd DROP NOT NULL;
       -- Historical entries are left intact; new live jobs use NULL until verified.
@@ -188,6 +227,10 @@ async function initializeSchemaAndSeed(): Promise<void> {
       await seedDemoData(client);
       await client.query('UPDATE app_settings SET demo_seeded = TRUE WHERE id = 1');
     }
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
   } finally {
     client.release();
   }

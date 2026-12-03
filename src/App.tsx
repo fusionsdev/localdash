@@ -14,6 +14,7 @@ import { OverviewPage } from './pages/OverviewPage.tsx';
 import { WebsitesPage } from './pages/WebsitesPage.tsx';
 import { CreateWebsitePage } from './pages/CreateWebsitePage.tsx';
 import { BuildQueuePage } from './pages/BuildQueuePage.tsx';
+import { BatchCampaignPage } from './pages/BatchCampaignPage.tsx';
 import { QaCenterPage } from './pages/QaCenterPage.tsx';
 import { BlueprintsPage } from './pages/BlueprintsPage.tsx';
 import { CostAnalyticsPage } from './pages/CostAnalyticsPage.tsx';
@@ -171,6 +172,8 @@ function WorkspaceApp() {
           {activePage === 'queue' && (
             <BuildQueuePage onInspectWebsite={inspectWebsite} />
           )}
+
+          {activePage === 'campaigns' && <BatchCampaignPage />}
 
           {activePage === 'qa' && (
             <QaCenterPage initialWebsiteId={qaWebsiteId} />
