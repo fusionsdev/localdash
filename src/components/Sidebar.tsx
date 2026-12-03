@@ -4,6 +4,7 @@ import {
   BookTemplate,
   Globe,
   LayoutDashboard,
+  Layers3,
   Lock,
   Menu,
   Moon,
@@ -21,6 +22,7 @@ export type PageKey =
   | 'websites'
   | 'create'
   | 'queue'
+  | 'campaigns'
   | 'qa'
   | 'blueprints'
   | 'costs'
@@ -35,6 +37,7 @@ export const NAV_ITEMS: Array<{
   { key: 'websites', label: 'Websites', icon: Globe },
   { key: 'create', label: 'Create Website', icon: Plus },
   { key: 'queue', label: 'Build Queue', icon: Activity },
+  { key: 'campaigns', label: 'Batch Campaign Studio', icon: Layers3 },
   { key: 'qa', label: 'QA Center', icon: ShieldCheck },
   { key: 'blueprints', label: 'Blueprints', icon: BookTemplate },
   { key: 'costs', label: 'Cost Analytics', icon: BarChart3 },

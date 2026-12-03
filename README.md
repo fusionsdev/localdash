@@ -44,3 +44,12 @@ Private full-stack operations dashboard for creating, validating, monitoring, an
 - `LOCALSITES_MCP_URL` / `LOCALSITES_MCP_API_KEY`: Used when transport is `http_sse`
 - `LOCALSITES_MCP_STDIO_COMMAND` / `LOCALSITES_MCP_STDIO_ARGS`: Used when transport is `stdio`
 - `PORT`: Defaults to `3000`
+
+## Batch Campaign Studio
+
+1. Choose a content blueprint, worker count and estimated spending cap.
+2. Upload or paste a CSV with `brand_name,domain,city,state` and 1–100 websites. Hybrid mode copies the site configuration when a row includes a `source_domain`. Choose manual template assignment to supply a `preset` ID per row.
+3. Run the campaign dry-run. Review the per-site briefs, template mix and total estimate. Approve the plan to enqueue it.
+4. Reopen the campaign under Recent campaigns to monitor progress, pause new starts, resume, retry failed sites within the remaining cap, stop queued and running sites, or download a JSON report.
+
+Batch execution uses Demo Mode regardless of the single-website MCP settings. Clone mode copies local configuration for the simulation. Briefs, builds and QA are simulated, and provider charges are zero. The budget cap governs simulated reservations, including retry attempts. The batch worker starts with the application and resumes work from PostgreSQL after a restart. Active work is limited to the selected campaign concurrency and five simultaneous sites per database.

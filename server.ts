@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import { ensureDbReady } from './src/server/db.ts';
+import { startBatchWorker } from './src/server/batchCampaigns.ts';
 import { apiRouter } from './src/server/routes.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -51,6 +52,7 @@ async function startServer(): Promise<void> {
   }
 
   app.listen(port, host, () => {
+    startBatchWorker();
     console.log(
       `[Website Factory] Server running at http://${host}:${port} (${isProd ? 'production' : 'development'})`
     );

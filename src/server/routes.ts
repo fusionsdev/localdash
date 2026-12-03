@@ -11,6 +11,7 @@ import {
   setSessionCookie,
   verifyOwnerPasscode,
 } from './auth.ts';
+import { batchRouter, isCampaignWebsite } from './batchRoutes.ts';
 import { ensureDbReady, pool } from './db.ts';
 import { isValidTemplateSelection, VISUAL_PRESETS } from '../shared/templateCatalog.ts';
 import {
@@ -245,6 +246,7 @@ apiRouter.post('/auth/change-passcode', requireOwnerAuth, async (req, res, next)
 
 // Protect all operational routes
 apiRouter.use(requireOwnerAuth);
+apiRouter.use('/batch-campaigns', batchRouter);
 
 apiRouter.get('/overview', async (_req, res, next) => {
   try {
@@ -397,7 +399,9 @@ apiRouter.post('/websites/validate', async (req, res, next) => {
 apiRouter.delete('/websites/demo/purge', async (_req, res, next) => {
   try {
     await ensureDbReady();
-    const deleted = await pool.query('DELETE FROM websites WHERE is_demo = TRUE RETURNING id');
+    const deleted = await pool.query(`DELETE FROM websites w WHERE is_demo = TRUE
+      AND NOT EXISTS (SELECT 1 FROM batch_campaign_jobs j WHERE j.id = w.id)
+      RETURNING id`);
     res.json({ ok: true, deletedCount: deleted.rows.length });
   } catch (err) {
     next(err);
@@ -407,6 +411,10 @@ apiRouter.delete('/websites/demo/purge', async (_req, res, next) => {
 apiRouter.delete('/websites/:id', async (req, res, next) => {
   try {
     await ensureDbReady();
+    if (await isCampaignWebsite(req.params.id)) {
+      res.status(409).json({ error: 'This site belongs to a batch campaign.' });
+      return;
+    }
     await pool.query('DELETE FROM websites WHERE id = $1', [req.params.id]);
     res.json({ ok: true });
   } catch (err) {
@@ -446,6 +454,10 @@ apiRouter.post('/mcp/create-website', async (req, res, next) => {
       return;
     }
 
+    if (parsed.data.websiteId && await isCampaignWebsite(parsed.data.websiteId)) {
+      res.status(409).json({ error: 'Manage this site from Batch Campaign Studio.' });
+      return;
+    }
     const validation = await validateWebsiteConfig(
       parsed.data.input as CreateWebsiteInput,
       parsed.data.websiteId
@@ -474,6 +486,10 @@ apiRouter.post('/mcp/website-status', async (req, res, next) => {
     const parsed = z.object({ websiteId: z.string().uuid() }).safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Valid websiteId is required.' });
+      return;
+    }
+    if (await isCampaignWebsite(parsed.data.websiteId)) {
+      res.status(409).json({ error: 'Manage this site from Batch Campaign Studio.' });
       return;
     }
     const result = await mcpAdapter.get_website_status(parsed.data.websiteId);
@@ -515,6 +531,10 @@ apiRouter.post('/mcp/stop-build', async (req, res, next) => {
       res.status(400).json({ error: 'Valid websiteId is required.' });
       return;
     }
+    if (await isCampaignWebsite(parsed.data.websiteId)) {
+      res.status(409).json({ error: 'Manage this site from Batch Campaign Studio.' });
+      return;
+    }
     const result = await mcpAdapter.stop_website_build(
       parsed.data.websiteId,
       Boolean(parsed.data.force)
@@ -530,6 +550,10 @@ apiRouter.post('/mcp/retry-images', async (req, res, next) => {
     const parsed = z.object({ websiteId: z.string().uuid() }).safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Valid websiteId is required.' });
+      return;
+    }
+    if (await isCampaignWebsite(parsed.data.websiteId)) {
+      res.status(409).json({ error: 'Manage this site from Batch Campaign Studio.' });
       return;
     }
     const result = await mcpAdapter.retry_website_images(parsed.data.websiteId);
@@ -549,6 +573,10 @@ apiRouter.post('/mcp/publish-website', async (req, res, next) => {
       .safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Valid websiteId is required.' });
+      return;
+    }
+    if (await isCampaignWebsite(parsed.data.websiteId)) {
+      res.status(409).json({ error: 'Manage this site from Batch Campaign Studio.' });
       return;
     }
     const result = await mcpAdapter.publish_website(
