@@ -60,10 +60,12 @@ interface CsvSite {
   state: string;
   preset: string;
   sourceDomain: string;
+  areas?: string[];
+  cloudflareAccount?: string;
 }
 
-const requiredHeaders = ['brand_name', 'domain', 'city', 'state'];
-const allowedHeaders = [...requiredHeaders, 'preset', 'source_domain'];
+const requiredHeaders = ['brand_name', 'domain'];
+const allowedHeaders = [...requiredHeaders, 'city', 'state', 'areas', 'cloudflare_account', 'preset', 'source_domain'];
 
 export function parseBatchCsv(csv: string): CsvSite[] {
   if (csv.length > MAX_BATCH_CSV_LENGTH) throw new Error('The CSV is too large.');
@@ -123,10 +125,16 @@ export function parseBatchCsv(csv: string): CsvSite[] {
     const get = (header: string) => row[headers.indexOf(header)] ?? '';
     const brandName = get('brand_name');
     const domain = get('domain').toLowerCase();
-    const city = get('city');
-    const state = get('state').toUpperCase();
+    const areas = get('areas').split(/[;\n]/).map(area => area.trim()).filter(Boolean);
+    if (areas.length > 100 || areas.some(area => area.length > 120) ||
+        new Set(areas.map(area => area.toLowerCase())).size !== areas.length) {
+      throw new Error(`${line} needs up to 100 distinct areas, each at most 120 characters.`);
+    }
+    const city = get('city') || (areas.length ? 'United States' : '');
+    const state = get('state').toUpperCase() || (areas.length ? 'Nationwide' : '');
+    const validState = /^[A-Z]{2}$/.test(state) || (areas.length > 0 && state.toUpperCase() === 'NATIONWIDE');
     if (brandName.length < 3 || brandName.length > 120 || !city || city.length > 120 ||
-        !/^[A-Z]{2}$/.test(state) || !/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\.[a-z]{2,63}$/.test(domain)) {
+        !validState || !/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\.[a-z]{2,63}$/.test(domain)) {
       throw new Error(`${line} needs a brand name, root domain, city and two-letter state code.`);
     }
     if (domains.has(domain)) throw new Error(`${line} has duplicate domain ${domain}.`);
@@ -135,6 +143,8 @@ export function parseBatchCsv(csv: string): CsvSite[] {
       brandName, domain, city, state,
       preset: get('preset'),
       sourceDomain: get('source_domain').toLowerCase(),
+      ...(areas.length ? { areas } : {}),
+      ...(get('cloudflare_account') ? { cloudflareAccount: get('cloudflare_account') } : {}),
     };
   });
 }

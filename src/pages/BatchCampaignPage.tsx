@@ -293,7 +293,7 @@ export function BatchCampaignPage() {
                   </label>
                 </div>
                 <p id="batch-csv-help" className={`text-xs leading-relaxed ${muted}`}>
-                  Use <code>brand_name,domain,city,state</code> as the header. Add <code>source_domain</code> to copy a site’s configuration, or <code>preset</code> for manual assignment. Import up to 100 sites.
+                  Use <code>brand_name,domain,city,state</code> as the header. Add <code>source_domain</code> to copy a site’s configuration, or <code>preset</code> for manual assignment. For one website covering several areas, use <code>brand_name,domain,areas,cloudflare_account</code>. Separate areas with semicolons or quoted newlines. One row creates one website. Import up to 100 sites.
                 </p>
                 <textarea id="batch-csv" aria-describedby="batch-csv-help" className={`${inputStyle} min-h-36 resize-y font-mono`}
                   required maxLength={MAX_BATCH_CSV_LENGTH} value={csv} onChange={event => setCsv(event.target.value)}
@@ -478,6 +478,7 @@ function CampaignDetail({
                 <div className="min-w-0">
                   <p className="break-words text-sm font-semibold">{site.input.domain}</p>
                   <p className={`break-words text-xs ${muted}`}>{site.input.brandName} · {site.input.locationCity}, {site.input.locationState}</p>
+                  <p className={`break-words text-xs ${muted}`}>{site.input.serviceAreas.length} areas · {site.input.serviceAreas.join(', ')}</p>
                 </div>
                 <span className="rounded-md bg-zinc-100 px-2 py-1 text-xs font-medium dark:bg-zinc-800">
                   {site.status === 'planned' ? 'Dry-run ready' : providerDrafts && site.status === 'completed' ? 'Draft confirmed' : statuses[site.status]}{site.status === 'running' ? ` · ${site.progress}%` : ''}
