@@ -28,3 +28,13 @@ test('supports explicit presets and preserves auto assignment if rows are reorde
   assert.deepEqual(allocateBatchPresets(rows.slice().reverse(), 'auto'), allocateBatchPresets(rows, 'auto').reverse());
   assert.throws(() => allocateBatchPresets([{ ...rows[0], preset: 'unknown' }], 'manual'), /valid preset/);
 });
+
+test('keeps ten areas on one brand and carries the Cloudflare connection', () => {
+  const areas = Array.from({ length: 10 }, (_, index) => `Area ${index}`);
+  const rows = parseBatchCsv('brand_name,domain,areas,cloudflare_account\nAlpha,alpha.example,"' + areas.join('\n') + '",local-seo');
+  assert.equal(rows.length, 1);
+  assert.deepEqual(rows[0].areas, areas);
+  assert.equal(rows[0].cloudflareAccount, 'local-seo');
+  assert.equal(rows[0].city, 'United States');
+  assert.throws(() => parseBatchCsv('brand_name,domain,areas\nAlpha,alpha.example,Arizona;arizona'), /distinct areas/);
+});

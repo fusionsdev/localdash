@@ -56,8 +56,8 @@ test('plans, approves and reports a persistent demo campaign', async ({ page }, 
   const mobile = info.project.name.startsWith('mobile');
   const prefix = `browser-${mobile ? 'mobile' : 'desktop'}-${Date.now()}`;
   const name = mobile ? 'Mobile batch verification' : 'Desktop batch verification';
-  const csv = ['brand_name,domain,city,state', ...Array.from({ length: 3 }, (_, index) =>
-    `Batch Demo ${index + 1},${prefix}-${index}.example,Mesa,AZ`)].join('\n');
+  const csv = ['brand_name,domain,areas,cloudflare_account', ...Array.from({ length: 3 }, (_, index) =>
+    `Batch Demo ${index + 1},${prefix}-${index}.example,California;Alaska;Wyoming;Arizona;Alabama;Colorado;Connecticut;District of Columbia;Delaware;Florida,LocalSEO`)].join('\n');
 
   await page.goto('/');
   await page.getByLabel('Master Passcode').fill(PASSCODE);

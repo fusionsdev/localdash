@@ -68,6 +68,7 @@ export async function getBatchProvider(mode: BatchProviderMode, db?: PoolClient)
     const preset = resolveVisualPreset(input.templatePresetId, input.domain);
     return {
       dry_run: dryRun,
+      cloudflare_account: input.cloudflareAccount,
       start_build: false,
       noindex: true,
       generate_images: false,
